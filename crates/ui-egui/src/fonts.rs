@@ -62,6 +62,16 @@ pub fn ui_fonts(lang: Lang) -> UiFonts<'static> {
     let system_fonts_off = std::env::var_os("PDFCRAFT_SYSTEM_FONTS").is_some_and(|v| v == "0");
     let mut emoji = Emoji::default();
     emoji.monochrome = noto_emoji();
+    // Fork: leave bundled CJK faces (the Japanese Mincho/Gothic and bundled Han faces) out of the
+    // interface stack so Simplified Chinese is drawn by the on-demand system face — PingFang SC on
+    // macOS — instead of falling back to a bundled Japanese Mincho/明朝 look. Non-CJK craft faces
+    // are still passed through.
+    let cjk_tags = ["Hans", "Hant", "Jpan", "Hang"];
+    let craft_faces: Vec<_> = pdfcraft_fonts::CRAFT_FONTS
+        .iter()
+        .copied()
+        .filter(|f| !cjk_tags.iter().any(|tag| f.has_script(tag)))
+        .collect();
     let fonts = UiFonts::new(&SCRIPTS)
         .app_face("JetBrainsMono", own_face(platform, "JetBrainsMono", JETBRAINS_MONO), std::slice::from_ref(&monospace))
         .app_face("Inter", own_face(platform, "Inter", pdfcraft_fonts::INTER_REGULAR), &[proportional.clone(), monospace.clone()])
@@ -74,7 +84,7 @@ pub fn ui_fonts(lang: Lang) -> UiFonts<'static> {
         // and other text symbols.
         .egui_face("Hack", &[proportional, monospace, medium, semibold])
         .emoji(emoji)
-        .craft_faces(pdfcraft_fonts::CRAFT_FONTS)
+        .craft_faces(&craft_faces)
         .languages(&codes)
         .ui_language(lang.code())
         .cjk_rows(CjkRows::Grow);

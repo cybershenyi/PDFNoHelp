@@ -261,11 +261,13 @@ pub struct PdfCraftSettings {
 }
 
 impl Settings for PdfCraftSettings {
-    const APP_ID: &'static str = "pdfcraft";
-    const FOLDER_NAME: &'static str = "PdfCraft";
+    // Fork identity: keep our own settings/preferences folder separate from the official PdfCraft
+    // install so the two can run side by side without sharing state.
+    const APP_ID: &'static str = "pdfcraft-cybershenyi";
+    const FOLDER_NAME: &'static str = "PDFCraft-cybershenyi";
     const SCHEMA_VERSION: u32 = 1;
-    const PORTABLE_MARKERS: &'static [&'static str] = &["portable.txt", "PdfCraft.portable"];
-    const PORTABLE_DIR: &'static str = "PdfCraftData";
+    const PORTABLE_MARKERS: &'static [&'static str] = &["portable.txt", "PDFCraft-cybershenyi.portable"];
+    const PORTABLE_DIR: &'static str = "PDFCraft-cybershenyiData";
 }
 
 /// The settings store the app reads its preferences from and writes them to.

@@ -6,6 +6,11 @@ pub struct FontFile {
     pub path: PathBuf,
     pub family: String,
     pub face: String,
+    /// The face's index in its file (0 in a standalone font; the collection face index otherwise).
+    pub index: u32,
+    /// Whether the face can be embedded into an exported PDF. System CJK collections are listed
+    /// for annotation/view but are not embedded; the export falls back to an open-licence face.
+    pub embeddable: bool,
 }
 
 /// The font folders of this platform, the system's and the user's, as the font catalogue lists
@@ -69,13 +74,55 @@ pub fn discover_budgeted(roots: &[PathBuf], mut budget: u64) -> Vec<FontFile> {
                 let key = font_content_key(&bytes);
                 if seen_face_content.insert((face.clone(), key)) {
                     budget = budget.saturating_sub(meta.len());
-                    files.push(FontFile { path, family, face });
+                    files.push(FontFile { path, family, face, index: 0, embeddable: true });
                 }
             }
         }
     }
+    // Collections (`.ttc`/`.otc`) hold the system CJK faces this standalone-file scan cannot
+    // open. The catalog parses those collections and lists them as non-embeddable for annotation
+    // and viewing; an exported PDF falls back to an open-licence face instead.
+    files.extend(collection_faces(roots));
+
+    let mut seen = std::collections::HashSet::new();
+    files.retain(|f| seen.insert((f.path.clone(), f.family.clone(), f.face.clone())));
     files.sort_by(|a, b| a.face.cmp(&b.face).then(a.path.cmp(&b.path)));
     files
+}
+
+/// Faces from font collections under `roots`, read through the shared catalog (which parses ttc/otc).
+/// Listed for view/annotation only; marked non-embeddable because this embed pipeline rejects
+/// collections.
+fn collection_faces(roots: &[PathBuf]) -> Vec<FontFile> {
+    let files: Vec<PathBuf> = roots.iter().filter_map(|r| r.canonicalize().ok()).collect();
+    if files.is_empty() {
+        return Vec::new();
+    }
+    let catalog = craft_font_catalog::Catalog::of_files(files);
+    let mut out = Vec::new();
+    for info in catalog.faces().iter() {
+        let Some(path) = info.path.clone() else { continue };
+        let ext = path.extension().and_then(std::ffi::OsStr::to_str).unwrap_or("").to_ascii_lowercase();
+        if !matches!(ext.as_str(), "ttc" | "otc") {
+            continue;
+        }
+        let family = info.family.clone();
+        let style = info.style.trim();
+        let face = info
+            .full_name
+            .clone()
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                if style.is_empty() || style.eq_ignore_ascii_case("Regular") {
+                    Some(family.clone())
+                } else {
+                    Some(format!("{family} {style}"))
+                }
+            })
+            .unwrap_or_else(|| family.clone());
+        out.push(FontFile { path, family, face, index: info.index, embeddable: false });
+    }
+    out
 }
 
 fn font_content_key(bytes: &[u8]) -> (usize, u64) {

@@ -5,11 +5,13 @@ exclude = ["vendor"]
 default-members = ["crates/*", "apps/pdfcraft", "apps/pdfcraft-cli", "xtask"]
 
 [workspace.package]
+# Fork of storytold/pdfcraft (upstream 0.23). Major.minor tracks upstream; the patch segment is
+# our own build counter (first build = 1, shown as 0.23.001), incrementing 0.01 per build.
 version = "0.23.1"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 rust-version = "1.95"
-repository = "https://github.com/storytold/pdfcraft"
+repository = "https://github.com/cybershenyi/PDFCraft-cybershenyi"
 
 [workspace.dependencies]
 # The framework facade: every framework crate is reached through it (contract head); its features pick the crates.
