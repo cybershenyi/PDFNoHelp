@@ -94,6 +94,7 @@ pub struct Behavior {
     pub ocr: Option<String>,
     pub default_zoom: Option<String>,
     pub language: Option<String>,
+    pub localized_defaults: Option<bool>,
     pub flatten_fill_sign: Option<bool>,
     pub ask_to_lock_signatures: Option<bool>,
     pub fill_text_size: Option<f64>,
@@ -111,6 +112,15 @@ pub struct Behavior {
 impl Behavior {
     /// The table's name in `config.toml`.
     pub const KEY: &'static str = "behavior";
+
+    /// Beta 1 had no Chinese catalog. Only migrate on the first localized launch.
+    pub fn startup_language(&self) -> Option<&str> {
+        if self.localized_defaults != Some(true) && crate::i18n::Lang::from_code("zh-hans").is_some() {
+            Some("zh-hans")
+        } else {
+            self.language.as_deref()
+        }
+    }
 }
 
 /// Reading colours, interface scale, date format and the comment author.
@@ -263,11 +273,11 @@ pub struct PdfCraftSettings {
 impl Settings for PdfCraftSettings {
     // Fork identity: keep our own settings/preferences folder separate from the official PdfCraft
     // install so the two can run side by side without sharing state.
-    const APP_ID: &'static str = "pdfcraft-cybershenyi";
-    const FOLDER_NAME: &'static str = "PDFCraft-cybershenyi";
+    const APP_ID: &'static str = "pdfsolo";
+    const FOLDER_NAME: &'static str = "PDFSolo";
     const SCHEMA_VERSION: u32 = 1;
-    const PORTABLE_MARKERS: &'static [&'static str] = &["portable.txt", "PDFCraft-cybershenyi.portable"];
-    const PORTABLE_DIR: &'static str = "PDFCraft-cybershenyiData";
+    const PORTABLE_MARKERS: &'static [&'static str] = &["portable.txt", "PDFSolo.portable"];
+    const PORTABLE_DIR: &'static str = "PDFSoloData";
 }
 
 /// The settings store the app reads its preferences from and writes them to.
@@ -361,24 +371,8 @@ pub fn dictionary_dir() -> Option<PathBuf> {
 /// The folders the last releases kept `app.ron` in, nearest first.
 #[cfg(not(target_arch = "wasm32"))]
 fn legacy_folders(resolved: &craft::settings::Resolved) -> Vec<PathBuf> {
-    // A portable 0.22 installation kept app.ron alongside its own data. Importing
-    // a desktop profile here would both lose that installation's preferences and
-    // expose unrelated recent documents in a portable copy.
-    if !matches!(resolved.rule, craft::settings::Rule::Platform | craft::settings::Rule::Fallback) {
-        return resolved.dir.iter().cloned().collect();
-    }
-    let mut folders: Vec<_> = resolved.dir.iter().cloned().collect();
-    #[cfg(not(any(windows, target_os = "macos")))]
-    {
-        let config = std::env::var_os("XDG_CONFIG_HOME")
-            .filter(|d| !d.is_empty())
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));
-        folders.extend(config.map(|c| c.join("pdfcraft")));
-    }
-    folders.extend(eframe::storage_dir("PdfCraft"));
-    folders.extend(eframe::storage_dir("PrintCraft"));
-    folders
+    // Never import another app's preferences or recent documents into the fork.
+    resolved.dir.iter().cloned().collect()
 }
 
 /// The old files to import on first run; none on the web, which has no `app.ron`.
@@ -677,6 +671,7 @@ pub fn import_json(text: &str) -> (PdfCraftSettings, Vec<SectionError>) {
             ocr: r.text("ocr"),
             default_zoom: r.string("default_zoom"),
             language: r.string("language"),
+            localized_defaults: r.bool("localized_defaults"),
             flatten_fill_sign: r.bool("flatten_fill_sign"),
             ask_to_lock_signatures: r.bool("ask_to_lock_signatures"),
             fill_text_size: r.f64("fill_text_size"),

@@ -1,0 +1,56 @@
+name: PDFSolo Windows
+on:
+  push:
+    branches: ['pdfsolo/stable-*']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  portable:
+    if: github.repository == 'cybershenyi/PDFSolo'
+    runs-on: windows-2025
+    timeout-minutes: 100
+    env:
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: '2'
+      CARGO_PROFILE_RELEASE_STRIP: debuginfo
+      PDFCRAFT_REQUIRE_WINRES: '1'
+      CARGO_NET_RETRY: '5'
+      CARGO_TARGET_DIR: 'D:\solo'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build x64 and prepare portable files
+        shell: bash
+        run: |
+          set -eo pipefail
+          export CARGO_TARGET_DIR=D:/solo
+          source packaging/env.sh
+          source packaging/macos/beta-assets.sh
+          folder="PDFSolo"
+          mkdir -p "$folder"
+          stage_beta_models "$folder/models"
+          copy_docs "$folder"
+          sed -e "s/PdfCraft/PDFSolo/g" -e "s/pdfcraft.exe/PDFSolo.exe/g" packaging/windows/portable.txt > "$folder/portable.txt"
+          export CRAFT_I18N_DIR="$(cygpath -m "$CRAFT_I18N_DIR")"
+          export CRAFT_FONTS_DIR="$(cygpath -m "$CRAFT_FONTS_DIR")"
+          rustc -V
+          cargo build --locked --release -p pdfcraft -p pdfcraft-cli
+          cp D:/solo/release/pdfcraft.exe "$folder/PDFSolo.exe"
+          cp D:/solo/release/pdfcraft-cli.exe "$folder/"
+          "$folder/PDFSolo.exe" --version | grep -F "PDFSolo $VERSION"
+          "$folder/pdfcraft-cli.exe" --version
+          "$folder/pdfcraft-cli.exe" run ocr_status
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+      - name: Archive Windows x64
+        run: |
+          7z a -tzip -mx=7 "PDFSolo-$env:VERSION-Windows-x64.zip" PDFSolo
+          7z t "PDFSolo-$env:VERSION-Windows-x64.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PDFSolo-Windows-x64
+          path: PDFSolo-*-Windows-x64.zip
+          if-no-files-found: error
+          compression-level: 0

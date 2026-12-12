@@ -422,7 +422,7 @@ pub(crate) fn object_controls(
             .iter()
             .filter(|p| p.page == page && matches!(p.owner, Owner::Objects { .. } | Owner::Frame { .. }))
             .find_map(|p| match &p.phase {
-                PressPhase::DragStart { start, pos, .. } | PressPhase::Drag { start, pos, .. } => Some(*pos - start.origin),
+                PressPhase::DragStart { start, pos, .. } | PressPhase::Drag { start, pos, .. } => Some(constrain(*pos - start.origin, p.mods.shift)),
                 _ => None,
             })
             .unwrap_or(Vec2::ZERO);
@@ -482,6 +482,13 @@ pub(crate) fn page_parts(
 /// A press of a part [`object_controls`] registered: the objects selected together, or the frame of
 /// the paragraph open for typing, which selects its box and moves it. The drag shows the move; the
 /// release past 3 points returns it as one edit, and one within 3 changes nothing.
+fn constrain(mut delta: Vec2, shift: bool) -> Vec2 {
+    if shift {
+        if delta.x.abs() >= delta.y.abs() { delta.y = 0.0; } else { delta.x = 0.0; }
+    }
+    delta
+}
+
 pub(crate) fn objects_press(session: &mut PageSession, doc: &Document, _info: &DocInfo, press: &PagePress, geo: PageGeometry<'_>) -> Option<Edit> {
     let page = press.page;
     match press.phase {
@@ -506,7 +513,7 @@ pub(crate) fn objects_press(session: &mut PageSession, doc: &Document, _info: &D
                 return None;
             }
             let xf = session.page_xform(page, geo)?;
-            let (a, b) = (xf.screen_to_view(start.origin), xf.screen_to_view(pos));
+            let (a, b) = (xf.screen_to_view(start.origin), xf.screen_to_view(start.origin + constrain(pos - start.origin, press.mods.shift)));
             match doc.object_move_offset(page, [f64::from(b.0 - a.0), f64::from(b.1 - a.1)]) {
                 Ok(offset) => Some(session.objects.move_by(page, offset)),
                 Err(_) => {

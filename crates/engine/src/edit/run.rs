@@ -119,7 +119,7 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         | Edit::AddField { .. }
         | Edit::ApplyRedactions { .. }
         | Edit::AddText { .. }
-        | Edit::AddImage { .. }
+        | Edit::PlaceSeal { .. } | Edit::AddImage { .. }
         | Edit::UpdateContent { .. }
         | Edit::MoveObjects { .. }
         | Edit::DeleteObjects { .. }
@@ -1013,6 +1013,22 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
         }
         Edit::AddText { page, text } => {
             pdfcraft_edit::add_content(doc, *page, &AddedContent::Text(text.clone()))?;
+        }
+        Edit::PlaceSeal { pages, name, bytes, multiply, angle, fixed } => {
+            let (image, _) = embed_image(doc, name, bytes)?;
+            if let pdfcraft_cos::Object::Stream(mut data) = (*doc.get(image)).clone() {
+                if *multiply {
+                    data.dict.set(b"PDFSoloMultiply".to_vec(), pdfcraft_cos::Object::Bool(true));
+                }
+                if angle.is_finite() && *angle != 0.0 {
+                    data.dict.set(b"PDFSoloAngle".to_vec(), pdfcraft_cos::Object::Real(*angle));
+                }
+                doc.set(image, pdfcraft_cos::Object::Stream(data));
+            }
+            for (page, rect) in pages {
+                let item = AddedContent::Image(pdfcraft_edit::AddedImage::new(*rect, image));
+                pdfcraft_edit::added::place_seal(doc, *page, &item, *fixed)?;
+            }
         }
         Edit::AddImage { page, rect, name, bytes } => {
             let (image, natural) = embed_image(doc, name, bytes)?;

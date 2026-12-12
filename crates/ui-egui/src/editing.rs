@@ -172,6 +172,11 @@ impl PdfCraftApp {
     /// [`Self::apply_edit`], returning why it failed (already shown to the user).
     fn try_apply_edit(&mut self, ctx: &egui::Context, edit: Edit) -> Result<(), pdfcraft_engine::EditError> {
         let Some((i, id)) = self.active_ids() else { return Err(pdfcraft_engine::EditError::NoDocument) };
+        if self.views[i].session.layers.blocks(&edit) {
+            let msg = if crate::i18n::current().code().starts_with("zh") { "图层已锁定，请先解锁" } else { "Unlock this layer first" };
+            self.notify(msg);
+            return Err(pdfcraft_engine::EditError::Invalid(msg.into()));
+        }
         // Taken whatever happens to this edit, so it never carries over to another.
         let across_pages = std::mem::take(&mut self.views[i].session.marks_across_pages).filter(|_| annotated_pages(&edit).is_some());
         let label = edit.label();

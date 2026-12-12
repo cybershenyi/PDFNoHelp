@@ -44,6 +44,7 @@ pub(super) fn edit_panel(app: &mut PdfCraftApp, ui: &mut egui::Ui, g: &'static T
         // Format text at the top while text is selected or being added.
         let formatting = format_section(app, ui);
 
+
         // The first section under the header needs no rule above it: the header already ends there.
         let modify = Section::fixed(tl!("Modify page").to_string());
         let modify = if formatting { modify } else { modify.quiet_header() };
@@ -78,6 +79,10 @@ pub(super) fn edit_panel(app: &mut PdfCraftApp, ui: &mut egui::Ui, g: &'static T
             let shown = if app.edit_more { content.len() } else { EDIT_CONTENT_SHOWN.min(content.len()) };
             for i in content.iter().take(shown) {
                 let resp = tool_row(ui, i.icon, tl!(i.label), i.availability, !i.actions.is_empty());
+                #[cfg(not(target_arch = "wasm32"))]
+                if i.command == "edit.image" {
+                    super::seal::panel(app, ui);
+                }
                 // Header and footer, Watermark and Background open their Add / Update / Remove menu.
                 if i.actions.is_empty() {
                     if clicked(&resp) {

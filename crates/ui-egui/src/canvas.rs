@@ -370,6 +370,7 @@ pub struct PageSession {
     pub(crate) pending_text_open: Option<(usize, pdfcraft_engine::BlockKey)>,
     pub(crate) text_background: crate::edit_text_ui::TextBackground,
     pub(crate) move_background: crate::content_ui::MoveBackground,
+    pub(crate) layers: crate::layer_edit::Layers,
     pub(crate) objects: crate::object_ui::ObjectSelection,
     pub image_selection: Option<crate::edit_text_ui::ImageSelection>,
     /// Tells each picture preview cut for a gesture from the one before it under the same name.
@@ -462,6 +463,7 @@ impl PageSession {
             pending_text_open: None,
             text_background: Default::default(),
             move_background: Default::default(),
+            layers: Default::default(),
             objects: Default::default(),
             image_selection: None,
             image_serials: Default::default(),
@@ -1069,6 +1071,9 @@ fn page_parts_of(ui: &mut egui::Ui, body: &PageBody<'_>, session: &mut PageSessi
     }
     if cx.tool == QuickTool::EditText && cx.can_modify {
         crate::object_ui::page_parts(&mut parts, session, cx.doc, cx.info, body.pages, geo);
+    }
+    for part in &mut parts {
+        if session.layers.locked_owner(part.page, part.owner) { part.context_only = true; }
     }
     parts
 }
@@ -1763,6 +1768,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     } else {
         view.session.prepare.selected = None;
     }
+    view.session.layers.refresh(doc);
     view.session.objects.prepare(doc, tool == QuickTool::EditText && can_modify);
     let scale = view.render_scale(ui.ctx().pixels_per_point());
     let session = &mut view.session;
@@ -2071,6 +2077,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
                 preparing,
                 form: &form,
                 can_copy: doc.allows_copying(),
+                has_layer: app.object_clipboard.is_some(),
                 can_paste_image,
                 can_paste_comments: app.comment_clipboard.is_some(),
                 jobs: app.host.jobs_shared(),
@@ -2315,6 +2322,7 @@ fn apply_frame_requests(app: &mut PdfCraftApp, ctx: &egui::Context, index: usize
                 app.copy_page_image(page, image);
             }
         }
+        Some(PageMenuAction::PasteOthers(page)) => app.paste_other_pages(ctx, index, page),
         Some(PageMenuAction::Paste(page, at)) => {
             request_paste_at_page(app, ctx, index, page, at);
         }

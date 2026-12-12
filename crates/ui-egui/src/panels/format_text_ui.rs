@@ -36,11 +36,14 @@ use crate::edit_text_ui::{Extras, LineEditor, SelectionFormatting};
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum FontPick {
     /// The fonts the paragraph already uses.
+    Builtin(String),
     KeepSource,
     /// One of the page's fonts, by resource name.
     Resource(String),
     /// A standard family.
     Family(FontFamily),
+    /// Bundled, embeddable Chinese document font.
+    Chinese,
     /// Load font…: pick a font file.
     Load,
     /// Reload: look for installed fonts again.
@@ -54,9 +57,11 @@ impl FontPick {
     /// The key the font picker reports when the host row of this pick is run.
     fn key(&self) -> String {
         match self {
+            FontPick::Builtin(name) => format!("local:{name}"),
             FontPick::KeepSource => "keep".to_string(),
             FontPick::Resource(resource) => format!("res:{resource}"),
             FontPick::Family(family) => format!("std:{}", family.label()),
+            FontPick::Chinese => "zh-document".to_string(),
             FontPick::Load => "load".to_string(),
             FontPick::Reload => "reload".to_string(),
         }
@@ -65,7 +70,9 @@ impl FontPick {
     /// The pick a host row's key names; `None` for a key this module did not make.
     fn from_key(key: &str) -> Option<FontPick> {
         match key {
+            key if key.starts_with("local:") => Some(FontPick::Builtin(key[6..].to_owned())),
             "keep" => Some(FontPick::KeepSource),
+            "zh-document" => Some(FontPick::Chinese),
             "load" => Some(FontPick::Load),
             "reload" => Some(FontPick::Reload),
             _ => {
@@ -409,8 +416,23 @@ fn font_groups(
             groups.push(page);
         }
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(files) = installed {
+        let mut chinese = Vec::new();
+        for (key, label) in [("simsun", "宋体 SimSun"), ("nsimsun", "新宋体 NSimSun"),
+            ("simhei", "黑体 SimHei"), ("fangsong", "仿宋 FangSong"), ("kaiti", "楷体 KaiTi")] {
+            if let Some(font) = files.iter().find(|f| f.embeddable && pdfcraft_fonts::embedding::face_key(&f.family) == key) {
+                chinese.push(HostFontRow::face(FontPick::Builtin(font.family.clone()).key(), label.to_owned(), None));
+            }
+        }
+        if !chinese.is_empty() { groups.insert(0, chinese); }
+    }
     groups.push(STANDARD.into_iter().map(|f| HostFontRow::face(FontPick::Family(f).key(), f.label(), None)).collect());
     if sources.is_some() {
+        if chinese_document_face().is_some() {
+            let name = if crate::i18n::current().code() == "zh-hans" { "霞鹜文楷 · 可嵌入 PDF" } else { "LXGW WenKai Lite · PDF" };
+            groups.push(vec![HostFontRow::face(FontPick::Chinese.key(), name, None)]);
+        }
         let mut more = vec![
             HostFontRow::action(FontPick::Load.key(), tl!("Load font…").to_string()),
             HostFontRow::action(FontPick::Reload.key(), tl!("Reload").to_string()),
@@ -455,6 +477,8 @@ pub(crate) fn panel(
     fmt: Option<&SelectionFormatting>,
     sources: &[(String, String)],
 ) {
+    let w = ui.available_width().min(ui.clip_rect().right() - ui.cursor().left() - 6.).max(100.);
+    ui.set_max_width(w);
     let shown = Section::fixed(tl!("Format text").to_string()).show(ui, |ui, _| {
         #[cfg(not(target_arch = "wasm32"))]
         let installed = app.installed_document_fonts(false);
@@ -522,7 +546,12 @@ fn show(
             }),
         };
         let source = FontPickerSource::new(catalog).host(&groups).current_host(v.font.as_ref().map(FontPick::key));
-        text.font_picker(source).show(ui)
+        // In a narrow sidebar the picker must not reserve the longest family name.
+        craft::ui::runtime::env::with_env(
+            ui,
+            |overrides| { overrides.values.set(craft::ui::buttons::ControlPlace::Ribbon); },
+            |ui| text.font_picker(source).show(ui),
+        )
     }
     #[cfg(target_arch = "wasm32")]
     text.show(ui)
@@ -651,9 +680,49 @@ fn committed(edits: &[EditEvent<FormatTextChange>]) -> Vec<&FormatTextChange> {
         .collect()
 }
 
+fn chinese_document_face() -> Option<&'static pdfcraft_fonts::EmbeddedFace> {
+    pdfcraft_fonts::CRAFT_FONTS.iter().find(|f| f.family == "LXGW WenKai Lite" && f.has_script("Hans"))
+}
+
+fn use_chinese_font(app: &mut PdfCraftApp, ctx: &egui::Context, page: usize) {
+    if let Some(face) = chinese_document_face() {
+        app.use_files(ctx, crate::files::FilePurpose::TextFont { page }, vec![(face.family.to_owned(), face.bytes.to_vec())]);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn use_installed(app: &mut PdfCraftApp, ctx: &egui::Context, page: usize, family: &str, style: Option<&str>) {
+    let Some(font) = app.installed_document_fonts(false).and_then(|i| pick_installed(&i.files, family, style)).cloned() else { return };
+    if font.embeddable {
+        app.use_paths(ctx, crate::files::FilePurpose::TextFont { page }, &[font.path]);
+        return;
+    }
+    let zh = crate::i18n::current().code() == "zh-hans";
+    let chinese = ["PingFang", "Heiti", "Songti", "Kaiti", "Hiragino Sans GB", "STFangSong", "STSong", "STKaiti", "STXihei"]
+        .iter()
+        .any(|name| family.contains(name));
+    if chinese && chinese_document_face().is_some() {
+        app.notify_fmt(
+            if zh { "{name} 无法直接嵌入 PDF，改用霞鹜文楷。" } else { "{name} cannot be embedded. Using LXGW WenKai Lite." },
+            &[("name", family)],
+        );
+        use_chinese_font(app, ctx, page);
+    } else {
+        app.notify_fmt(
+            if zh {
+                "{name} 是系统字体合集，无法直接嵌入 PDF，请选择可嵌入字体。"
+            } else {
+                "{name} is a font collection. Choose an embeddable font."
+            },
+            &[("name", family)],
+        );
+    }
+}
+
 /// Deferred host actions collected while applying a pass's changes to added text.
 #[derive(Default)]
 struct AddedFontAction {
+    chinese: bool,
     load: bool,
     reload: bool,
     installed_family: Option<String>,
@@ -677,6 +746,8 @@ impl AddedFontAction {
                     style.family = family;
                     style.font_resource = None;
                 }
+                FontPick::Builtin(name) => self.installed_family = Some(name),
+                FontPick::Chinese => self.chinese = true,
                 FontPick::Load => self.load = true,
                 FontPick::Reload => self.reload = true,
             },
@@ -688,6 +759,11 @@ impl AddedFontAction {
 
     /// Runs any deferred font picker, installed-font load or rescan for `page`.
     fn finish(self, ctx: &egui::Context, app: &mut PdfCraftApp, page: Option<usize>) {
+        if self.chinese
+            && let Some(page) = page
+        {
+            use_chinese_font(app, ctx, page);
+        }
         if self.load
             && let Some(page) = page
         {
@@ -699,12 +775,7 @@ impl AddedFontAction {
                 let _ = app.installed_document_fonts(true);
             }
             if let (Some(family), Some(page)) = (self.installed_family, page) {
-                let path = app
-                    .installed_document_fonts(false)
-                    .and_then(|i| pick_installed(&i.files, &family, self.installed_style.as_deref()).map(|f| f.path.clone()));
-                if let Some(path) = path {
-                    app.use_paths(ctx, crate::files::FilePurpose::TextFont { page }, &[path]);
-                }
+                use_installed(app, ctx, page, &family, self.installed_style.as_deref());
             }
         }
         #[cfg(target_arch = "wasm32")]
@@ -828,6 +899,11 @@ fn apply_paragraph(ctx: &egui::Context, app: &mut PdfCraftApp, ed: &mut LineEdit
                     ed.choose_family(f);
                     changed = true;
                 }
+                FontPick::Builtin(name) => {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    use_installed(app, ctx, ed.page, &name, None);
+                }
+                FontPick::Chinese => use_chinese_font(app, ctx, ed.page),
                 FontPick::Load => app.pick_files(crate::files::FilePurpose::TextFont { page: ed.page }, false),
                 FontPick::Reload => {
                     #[cfg(not(target_arch = "wasm32"))]
@@ -841,10 +917,7 @@ fn apply_paragraph(ctx: &egui::Context, app: &mut PdfCraftApp, ed: &mut LineEdit
     }
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(family) = family {
-        let path = app.installed_document_fonts(false).and_then(|i| pick_installed(&i.files, &family, style.as_deref()).map(|f| f.path.clone()));
-        if let Some(path) = path {
-            app.use_paths(ctx, crate::files::FilePurpose::TextFont { page: ed.page }, &[path]);
-        }
+        use_installed(app, ctx, ed.page, &family, style.as_deref());
     }
     #[cfg(target_arch = "wasm32")]
     let _ = (family, style, ctx);

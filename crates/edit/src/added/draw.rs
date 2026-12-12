@@ -461,28 +461,41 @@ pub(super) fn draw(doc: &mut Document, c: &Content, view: [f64; 6], taken: &Dict
                 return Err(EditError::Invalid("not an image".into()));
             }
             let r = norm(i.rect);
+            if matches!(&*doc.get(i.image), Object::Stream(s) if matches!(s.dict.get(b"PDFSoloMultiply"), Some(Object::Bool(true)))) {
+                let key = format!("SoloInk{}", i.image.num);
+                let mut blend = Dict::new();
+                blend.set(b"BM".to_vec(), Object::name("Multiply"));
+                let mut states = Dict::new();
+                states.set(key.clone().into_bytes(), Object::Dict(blend));
+                res.set(b"ExtGState".to_vec(), Object::Dict(states));
+                out.extend(format!("/{key} gs\n").bytes());
+            }
             let name = format!("PCImg{}", i.image.num);
             let mut xo = Dict::new();
             xo.set(name.clone().into_bytes(), Object::Ref(i.image));
             res.set(b"XObject".to_vec(), Object::Dict(xo));
-            let [a, b, c, d, e, f] = i.matrix().0;
-            // Clip to the box: the cropped-away parts stay hidden.
-            out.extend(
-                format!(
-                    "{} {} {} {} re W n {} {} {} {} {} {} cm /{name} Do\n",
-                    n(r[0]),
-                    n(r[1]),
-                    n(r[2] - r[0]),
-                    n(r[3] - r[1]),
-                    n(a),
-                    n(b),
-                    n(c),
-                    n(d),
-                    n(e),
-                    n(f)
-                )
-                .bytes(),
-            );
+            // Rotate inside the expanded unit box so resizing and reloading preserve the whole image.
+            let mut matrix = i.matrix();
+            if let Object::Stream(s) = &*doc.get(i.image) {
+                let angle = match s.dict.get(b"PDFSoloAngle") {
+                    Some(Object::Real(v)) => *v,
+                    Some(Object::Int(v)) => *v as f64,
+                    _ => 0.0,
+                };
+                if angle.is_finite() && angle != 0.0 {
+                    let (sin, cos) = (-angle).to_radians().sin_cos();
+                    let span = sin.abs() + cos.abs();
+                    let (u,v) = (cos/span,sin/span);
+                    matrix = pdfcraft_content::Matrix([u,v,-v,u,(1.-u+v)*0.5,(1.-u-v)*0.5]).then(&matrix);
+                }
+            }
+            // Uncropped images are already bounded. A separate clip would stay behind
+            // when a PDF object editor changes just the image transform.
+            if i.crop != [0.0; 4] {
+                out.extend(format!("{} {} {} {} re W n ", n(r[0]), n(r[1]), n(r[2]-r[0]), n(r[3]-r[1])).bytes());
+            }
+            let [a,b,c,d,e,f] = matrix.0.map(n);
+            out.extend(format!("{a} {b} {c} {d} {e} {f} cm /{name} Do\n").bytes());
         }
     }
     out.extend_from_slice(b"Q\n");

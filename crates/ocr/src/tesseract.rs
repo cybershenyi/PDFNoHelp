@@ -367,8 +367,12 @@ impl TesseractCli {
                 // what an installed tesseract needs — its data prefix, the PATH (bare-name lookup
                 // and DLL loading), the Windows system root, and a temp dir it may write to.
                 .env_clear()
-                .envs(std::env::vars().filter(|(k, _)| {
-                    k.eq_ignore_ascii_case("TESSDATA_PREFIX") || k.eq_ignore_ascii_case("PATH") || k.eq_ignore_ascii_case("SystemRoot")
+                // A launcher can set a non-UTF-8 variable (including the executable path).
+                // Filter native keys before touching values so recognition cannot panic on it.
+                .envs(std::env::vars_os().filter(|(key, _)| {
+                    key.to_str().is_some_and(|k| {
+                        k.eq_ignore_ascii_case("TESSDATA_PREFIX") || k.eq_ignore_ascii_case("PATH") || k.eq_ignore_ascii_case("SystemRoot")
+                    })
                 }))
                 .env("TMP", &dir.path)
                 .env("TEMP", &dir.path)

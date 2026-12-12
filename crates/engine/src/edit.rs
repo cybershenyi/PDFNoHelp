@@ -617,6 +617,15 @@ pub enum Edit {
         name: String,
         bytes: Arc<Vec<u8>>,
     },
+    /// One embedded picture shared by all pages of a stamp operation.
+    PlaceSeal {
+        pages: Vec<(usize, [f64; 4])>,
+        name: String,
+        bytes: Arc<Vec<u8>>,
+        multiply: bool,
+        angle: f64,
+        fixed: bool,
+    },
     /// Move, resize, retype or reformat an added item (`index` among the page's added items).
     UpdateContent {
         page: usize,

@@ -244,7 +244,7 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
             // is a table cell or a tab stop, which a rewrite would close up.
             let scanned = !mixed || (invisible(prev) == invisible(line) && (!invisible(line) || gap < prev.size.max(line.size) * 0.6));
             scanned
-                && (mixed || same_style(prev, line))
+                && prev.bold == line.bold && (mixed || same_style(prev, line))
                 && same_plane(prev, line)
                 // A superscript or subscript run (a footnote marker, say) sits on the same visual
                 // row as the text around it, raised or lowered by `Ts` from the body baseline
@@ -326,7 +326,7 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
                 let nframe = frame_row_rect(next, lines)?;
                 let ngap = first.frame_origin().1 - nfirst.frame_origin().1;
                 let same = same_plane(first, nfirst)
-                    && (mixed || same_style(first, nfirst))
+                    && first.bold == nfirst.bold && (mixed || same_style(first, nfirst))
                     && first.size.min(nfirst.size) >= first.size.max(nfirst.size) * 0.4
                     && (nframe[0] - frame[0]).abs() < tol;
                 let scale = gap.abs().max(ngap.abs());
@@ -347,7 +347,7 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
                 .map_or_else(|| following.map_or(tol * 2.05, |lead| (lead * 1.35).min(tol * 2.05)), |lead| lead * 1.5);
             // OCR lines stay apart: the scan fixes where each one is, so they never rewrap together.
             (!mixed || !(invisible(prev) || invisible(first)))
-                && (mixed || same_style(prev, first))
+                && prev.bold == first.bold && (mixed || same_style(prev, first))
                 && same_plane(prev, first)
                 // The rewrite sets every row in the first one's horizontal scale.
                 && (prev.origin.state.scale - first.origin.state.scale).abs() < 1e-6

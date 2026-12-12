@@ -350,15 +350,13 @@ impl PdfCraftApp {
         match purpose {
             FilePurpose::TextFont { page } => {
                 let Some((name, bytes)) = files.into_iter().next() else { return };
-                // System CJK fonts ship as collections (.ttc), which the embedder refuses. The
-                // picker lists them for annotation and viewing; selecting one says why it cannot
-                // become the document font instead of failing silently, and the export keeps an
-                // embeddable face.
-                if pdfcraft_fonts::embedding::validate_document_input(&bytes).is_err() {
-                    self.notify_fmt(
-                        "{name} is a system font collection, which cannot be embedded in a PDF. It stays listed for viewing and annotation; export keeps a font that can be embedded.",
-                        &[("name", &name)],
-                    );
+                if let Err(reason) = pdfcraft_fonts::embedding::validate_document_input(&bytes) {
+                    let msg = if crate::i18n::current().code() == "zh-hans" {
+                        "无法嵌入 {name}，请选择许可允许嵌入的独立静态字体（不超过 16 MB）。"
+                    } else {
+                        "Cannot embed {name}: {reason}"
+                    };
+                    self.notify_fmt(msg, &[("name", &name), ("reason", &reason)]);
                     return;
                 }
                 let bytes = Arc::new(bytes);
@@ -769,14 +767,25 @@ impl PdfCraftApp {
     pub(crate) fn installed_document_fonts(&mut self, reload: bool) -> Option<&InstalledFonts> {
         use pdfcraft_engine::text_fonts;
         if let Some(done) = self.font_scan.try_recv() {
-            let catalog = Arc::new(craft::font_catalog::Catalog::of_files(done.result.iter().map(|f| f.path.clone()).collect()));
+            let catalog = Arc::new(craft::font_catalog::Catalog::of_files(
+                done.result.iter().map(|f| f.path.clone()).collect::<std::collections::BTreeSet<_>>().into_iter().collect(),
+            ));
             self.document_fonts = Some(InstalledFonts { files: done.result, catalog });
         }
         if reload {
             self.document_fonts = None;
         }
         if self.document_fonts.is_none() && !self.font_scan.contains(&()) {
-            self.submit_scan(|| text_fonts::discover(&text_fonts::installed_directories()));
+            self.submit_scan(|| {
+                let mut files = Vec::new();
+                if let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent()?.parent().map(|d| d.join("Resources/DocumentFonts"))) {
+                    files = text_fonts::discover(&[dir]);
+                }
+                let mut names: std::collections::HashSet<_> = files.iter().map(|f| (f.family.clone(), f.face.clone())).collect();
+                files.extend(text_fonts::discover(&text_fonts::installed_directories()).into_iter()
+                    .filter(|f| names.insert((f.family.clone(), f.face.clone()))));
+                files
+            });
         }
         self.document_fonts.as_ref()
     }
@@ -997,7 +1006,13 @@ mod tests {
     }
 
     fn font(name: &str) -> pdfcraft_engine::text_fonts::FontFile {
-        pdfcraft_engine::text_fonts::FontFile { path: format!("{name}.ttf").into(), family: name.into(), face: name.into() }
+        pdfcraft_engine::text_fonts::FontFile {
+            path: format!("{name}.ttf").into(),
+            family: name.into(),
+            face: name.into(),
+            index: 0,
+            embeddable: true,
+        }
     }
 
     #[test]

@@ -21,7 +21,7 @@ const COPY_LINK: &str = "pdfcraft:copy-version-info";
 /// the tab shows the version that Copy version info copies.
 fn info(version: Option<&str>) -> AboutInfo {
     let info = AboutInfo::new(
-        "PdfCraft",
+        crate::i18n::product_name(),
         tl!("A clean-room, open-source PDF application written in Rust. MIT OR Apache-2.0."),
         pdfcraft_engine::build_info::version_reported(version),
     )

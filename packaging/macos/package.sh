@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Build, sign and (optionally) notarize the macOS release artifacts:
 #
-#   $DIST/PDFCraft-cybershenyi-<version>-macos-<arch>.dmg    the app on a drag-to-Applications DMG
-#   $DIST/PDFCraft-cybershenyi-cli-<version>-macos-<arch>.zip   the headless CLI
+#   $DIST/PDFSolo-<version>-macos-<arch>.dmg    the app on a drag-to-Applications DMG
+#   $DIST/PDFSolo-cli-<version>-macos-<arch>.zip   the headless CLI
 #
 # Usage: packaging/macos/package.sh [--arch universal|aarch64|x86_64] [--skip-build]
 #
@@ -16,6 +16,7 @@ set -euo pipefail
 # shellcheck source=../env.sh
 . "$(dirname "${BASH_SOURCE[0]}")/../env.sh"
 HERE="$ROOT/packaging/macos"
+. "$HERE/beta-assets.sh"
 
 ARCH=universal
 SKIP_BUILD=0
@@ -38,21 +39,16 @@ esac
 export MACOSX_DEPLOYMENT_TARGET=11.0
 IDENTITY="${MACOS_SIGN_IDENTITY:--}"
 SHORT_VERSION="${VERSION%%-*}"
-# The name people see on the artifact: upstream major.minor and our build counter as a
-# zero-padded patch segment (0.23.001), matching what the app prints for --version and About.
-BUILD_NUM="${SHORT_VERSION##*.}"
-case "$BUILD_NUM" in '' | *[!0-9]*) BUILD_NUM=1 ;; esac
-DISPLAY_VERSION="$(printf '%s' "$SHORT_VERSION" | cut -d. -f1-2).$(printf '%03d' "$BUILD_NUM")"
-# Our bundle's identity (fork of PdfCraft): display name, executable and icon all carry it so this
-# app and the official PdfCraft install side by side without colliding.
-APP_NAME="PDFCraft-cybershenyi"
-BUNDLE_ID="com.cybershenyi.pdfcraft"
-WORK="$CARGO_TARGET_DIR/macos-package"
+BUILD_NUM="$SHORT_VERSION"
+DISPLAY_VERSION="$SHORT_VERSION"
+APP_NAME="PDFSolo"
+BUNDLE_ID="com.cybershenyi.pdfsolo"
+WORK="$CARGO_TARGET_DIR/macos-package-$DISPLAY_VERSION-$ARCH"
 APP="$WORK/$APP_NAME.app"
 # Until the first release to GitHub every build is a beta and says so in the artifact names;
 # PDFCRAFT_CHANNEL_LABEL= (empty, not unset) names a release artifact.
 CHANNEL_SUFFIX=""
-if [[ -n "${PDFCRAFT_CHANNEL_LABEL-beta1}" ]]; then CHANNEL_SUFFIX="-${PDFCRAFT_CHANNEL_LABEL-beta1}"; fi
+if [[ -n "${PDFCRAFT_CHANNEL_LABEL-}" ]]; then CHANNEL_SUFFIX="-${PDFCRAFT_CHANNEL_LABEL-}"; fi
 DMG="$DIST/$APP_NAME-$DISPLAY_VERSION-macos-$ARCH$CHANNEL_SUFFIX.dmg"
 CLI_ZIP="$DIST/$APP_NAME-cli-$DISPLAY_VERSION-macos-$ARCH$CHANNEL_SUFFIX.zip"
 
@@ -156,19 +152,45 @@ cp "$HERE/Credits.rtf" "$APP/Contents/Resources/Credits.rtf"
 copy_docs "$APP/Contents/Resources"
 # OCR models: the app finds them at Contents/MacOS/../Resources/models. Before signing, so the
 # bundle's seal covers them.
-stage_models "$APP/Contents/Resources/models"
-sed -e "s/@VERSION@/$VERSION/g" -e "s/@SHORT_VERSION@/$SHORT_VERSION/g" \
-  -e "s/@BUILD_SHA@/${PDFCRAFT_BUILD_SHA:-unknown}/g" \
+stage_beta_models "$APP/Contents/Resources/models"
+sed -e "s/@VERSION@/$SHORT_VERSION/g" -e "s/@SHORT_VERSION@/$DISPLAY_VERSION/g" \
+  -e "s/@BETA_BUILD@/$BUILD_NUM/g" -e "s/@BUILD_SHA@/${PDFCRAFT_BUILD_SHA:-unknown}/g" \
   "$HERE/Info.plist.in" >"$APP/Contents/Info.plist"
 plutil -lint "$APP/Contents/Info.plist"
+for locale in en zh-Hans zh-Hant; do
+  name="$APP_NAME"
+  if [[ "$locale" == zh-* ]]; then name="PDF不求人"; fi
+  dir="$APP/Contents/Resources/$locale.lproj"
+  mkdir -p "$dir"
+  printf 'CFBundleName = "%s";\nCFBundleDisplayName = "%s";\n' "$name" "$name" > "$dir/InfoPlist.strings"
+  plutil -lint "$dir/InfoPlist.strings"
+done
 printf 'APPL????' >"$APP/Contents/PkgInfo"
 
+# Chinese + English OCR runs locally, using macOS Vision.
+vision_arch=()
+for arch in $want_archs; do vision_arch+=(-arch "$arch"); done
+xcrun clang "${vision_arch[@]}" -O2 -fobjc-arc -framework Foundation -framework CoreGraphics \
+  -framework ImageIO -framework Vision "$HERE/vision-ocr.m" -o "$APP/Contents/MacOS/pdfcraft-vision"
+sign --options runtime --identifier "$BUNDLE_ID.vision" "$APP/Contents/MacOS/pdfcraft-vision"
+
+# Compile the macOS image workspace. Local test fonts are opt-in and never committed.
+swift_flags=()
+for arch in $want_archs; do
+  env -i PATH=/usr/bin:/bin HOME="$HOME" /usr/bin/xcrun swiftc -parse-as-library -target "$arch-apple-macosx11.0" \
+    -module-cache-path "$CARGO_TARGET_DIR/solo-swift-modules" "$HERE/Images.swift" -o "$WORK/bin/Images-$arch"
+  swift_flags+=("$WORK/bin/Images-$arch")
+done
+lipo -create "${swift_flags[@]}" -output "$APP/Contents/MacOS/PDFSoloImages"
+sign --options runtime --identifier "$BUNDLE_ID.images" "$APP/Contents/MacOS/PDFSoloImages"
+cp "$CRAFT_FONTS_DIR/fonts/lxgw-wenkai-lite/OFL.txt" "$APP/Contents/Resources/LXGW-WenKai-OFL.txt"
 # Sign inside-out: nested code first, then the bundle itself (no --deep on the final signature).
 # The bundled CLI is nested executable code; sign it before sealing the app bundle.
 sign --options runtime --identifier "$BUNDLE_ID-cli" "$APP/Contents/MacOS/pdfcraft-cli"
 sign --options runtime --entitlements "$HERE/entitlements.plist" "$APP/Contents/MacOS/$APP_NAME"
 sign --options runtime --entitlements "$HERE/entitlements.plist" "$APP"
 codesign --verify --strict --deep --verbose=2 "$APP"
+if [[ "${PDFSOLO_APP_ONLY:-0}" == 1 && "$NOTARIZE" == 0 ]]; then exit 0; fi
 
 if [[ "$NOTARIZE" = 1 ]]; then
   ditto -c -k --keepParent "$APP" "$WORK/$APP_NAME-notarize.zip"
@@ -213,10 +235,18 @@ hdiutil_retry create create -srcfolder "$STAGE" -volname "$APP_NAME" -fs HFS+ -f
 sign "$DMG"
 codesign --verify --strict --verbose=2 "$DMG"
 # The app inside the image must still pass --strict, so a makehybrid-style regression can't ship.
-MOUNT="$WORK/dmg-check"
-rm -rf "$MOUNT"
-mkdir -p "$MOUNT"
-hdiutil_retry attach attach -nobrowse -readonly -mountpoint "$MOUNT" "$DMG" >/dev/null
+# Let macOS choose the read-only mount point. Mounting inside an external
+# build directory can be refused even when the image is valid.
+hdiutil_retry attach attach -nobrowse -readonly -plist "$DMG" > "$WORK/mount.plist"
+MOUNT="$(/usr/bin/python3 - "$WORK/mount.plist" <<'PYTHON'
+import plistlib, sys
+with open(sys.argv[1], "rb") as f:
+    points = [v["mount-point"] for v in plistlib.load(f)["system-entities"] if "mount-point" in v]
+if len(points) != 1:
+    raise SystemExit("Expected one mounted volume")
+print(points[0])
+PYTHON
+)"
 if ! codesign --verify --strict --deep --verbose=2 "$MOUNT/$APP_NAME.app"; then
   hdiutil_retry detach detach "$MOUNT" >/dev/null || true
   exit 1

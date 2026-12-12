@@ -7,7 +7,7 @@ use std::{io, path::Path};
 
 const OPEN_WITH: &str = "com.apple.LaunchServices.OpenWith";
 const QUARANTINE: &str = "com.apple.quarantine";
-const BUNDLE_ID: &str = "com.cybershenyi.pdfcraft";
+const BUNDLE_ID: &str = "com.cybershenyi.pdfsolo";
 const MAX_ATTRIBUTE: usize = 64 * 1024;
 
 /// A bounded snapshot used only to decide whether native association recovery is eligible.
@@ -360,7 +360,7 @@ mod tests {
     /// Check a synthetic native binding and the packaged application identity match our bundle.
     #[test]
     fn native_binding_and_packaging_identity_match() {
-        let app = Path::new("/Applications/PDFCraft-cybershenyi.app");
+        let app = Path::new("/Applications/PDFSolo.app");
         let captured = binding(app, BUNDLE_ID, 0, true);
         assert!(points_to_this_app(&captured, app));
         let package = plist::from_bytes::<plist::Value>(include_bytes!("../../../../packaging/macos/Info.plist.in")).unwrap();

@@ -709,7 +709,8 @@ pub(crate) fn page_parts(
     let Some(xf) = session.page_xform(page, geo) else { return Vec::new() };
     let info = &doc.info;
     let open = session.line_editor.as_ref().filter(|e| e.page == page).map(|e| e.block);
-    let boxes: Vec<Rect> = blocks_of(session, doc, page).iter().map(|l| paragraph_box(&xf, info, page, l.rect)).collect();
+    let blocks = blocks_of(session, doc, page);
+    let boxes: Vec<Rect> = blocks.iter().map(|l| paragraph_box(&xf, info, page, l.rect)).collect();
     let upright = has_edges(info, page);
     let cursor = if open.is_some() { CursorIcon::Text } else { CursorIcon::Move };
     boxes
@@ -721,7 +722,9 @@ pub(crate) fn page_parts(
             if !reach.is_positive() {
                 return None;
             }
-            let shape = if adding_text || !upright {
+            let shape = if blocks[block].rotation.abs() > 0.01 {
+                HitShape::Polygon(crate::layer_edit::quad(&xf, info, page, &blocks[block]))
+            } else if adding_text || !upright {
                 HitShape::Rect(reach)
             } else {
                 let inner = (bounds.width() / 4.0).min(EDGE_REACH);
@@ -767,6 +770,17 @@ pub(crate) fn paragraph_press(session: &mut PageSession, doc: &pdfcraft_engine::
     }
     let PressPhase::Release { start, pos, click, .. } = &press.phase else { return None };
     if *click {
+        if let Some(b) = blocks_of(session, doc, page).get(block).filter(|b| b.rotation.abs() > 0.01) {
+            if session.line_editor.as_ref().is_some_and(|e| e.has_changes()) {
+                return take_paragraph_edit(session);
+            }
+            if session.content.draft.is_some() { return session.content.finish_draft(doc.added()); }
+            session.line_editor = None;
+            session.image_selection = None;
+            session.content.selected = None;
+            if start.clicks >= 2 { session.layers.start(doc, page, block, b); }
+            return None;
+        }
         return open_by_click(session, doc, page, block, geo);
     }
     if !movable(session, page) {
@@ -1307,6 +1321,11 @@ fn editor_session(
     ed.selection = Some(selection);
     if ed.has_changes() {
         ParagraphText::new(origin, Arc::clone(&galley), text_color).show_at(ui, page_clip);
+        if ed.look.bold && ed.text.chars().any(|c| ('一'..='鿿').contains(&c)) {
+            // A PDF may simulate a heavy face by stroking a regular CJK font.
+            let shift = egui::vec2((ed.size * 0.035).clamp(0.25, 1.3), 0.0);
+            ParagraphText::new(origin + shift, Arc::clone(&galley), text_color).show_at(ui, page_clip);
+        }
     }
     let ended = output.ended.filter(|end| !(fresh && *end == EditorEnd::Commit));
     session.text_background.remember(&xf, page, block, galley, origin, text_color);

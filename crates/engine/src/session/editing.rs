@@ -661,7 +661,7 @@ impl Session {
             matches!(
                 e,
                 Edit::AddText { .. }
-                    | Edit::AddImage { .. }
+                    | Edit::PlaceSeal { .. } | Edit::AddImage { .. }
                     | Edit::UpdateContent { .. }
                     | Edit::DeleteContent { .. }
                     | Edit::ReplaceImage { .. }

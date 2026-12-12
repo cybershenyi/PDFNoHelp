@@ -213,7 +213,11 @@ fn validate(c: &Content) -> Result<(), EditError> {
 }
 
 /// Write an item's stream (new, or replacing `obj`) and make its resources available to the page.
-fn write(doc: &mut Document, page: usize, c: &Content, obj: Option<ObjRef>) -> Result<ObjRef, EditError> {
+pub fn place_seal(doc: &mut Document, page: usize, c: &Content, fixed: bool) -> Result<(), EditError> {
+    write(doc, page, c, None, fixed).map(|_| ())
+}
+
+fn write(doc: &mut Document, page: usize, c: &Content, obj: Option<ObjRef>, fixed: bool) -> Result<ObjRef, EditError> {
     validate(c)?;
     let all = page_list(doc);
     check(&[page], all.len())?;
@@ -227,7 +231,23 @@ fn write(doc: &mut Document, page: usize, c: &Content, obj: Option<ObjRef>) -> R
         drop_fonts(doc, &mut pres, &own_fonts(doc, r));
     }
     let taken = pres.get(b"Font").map(|f| doc.resolve(f)).and_then(|f| f.as_dict().cloned()).unwrap_or_default();
-    let drawn = draw(doc, c, view, &taken, obj.is_some())?;
+    let mut drawn = draw(doc, c, view, &taken, obj.is_some())?;
+    if fixed {
+        // Put the appearance inside a page-sized Form rather than an editable added image.
+        let mut form = Dict::new();
+        form.set(b"Type".to_vec(), Object::name("XObject"));
+        form.set(b"Subtype".to_vec(), Object::name("Form"));
+        let bounds = p.crop(doc);
+        form.set(b"BBox".to_vec(), Object::Array(bounds.into_iter().map(Object::Real).collect()));
+        form.set(b"Resources".to_vec(), Object::Dict(drawn.resources));
+        let reference = doc.add(Object::Stream(Stream::flate(form, &drawn.stream)));
+        let key = format!("SoloSeal{}", reference.num);
+        let mut xo = Dict::new();
+        xo.set(key.clone().into_bytes(), Object::Ref(reference));
+        drawn.resources = Dict::new();
+        drawn.resources.set(b"XObject".to_vec(), Object::Dict(xo));
+        drawn.stream = format!("q /{key} Do Q\n").into_bytes();
+    }
     if obj.is_none() {
         crate::check_on_top(doc, p)?;
     }
@@ -250,6 +270,7 @@ fn write(doc: &mut Document, page: usize, c: &Content, obj: Option<ObjRef>) -> R
         added.set(b"UserUnit".to_vec(), Object::Real(user_unit));
     }
     sd.set(b"PCAdded".to_vec(), Object::Dict(added));
+    if fixed { sd = Dict::new(); }
     let stream = Stream::flate(sd, &drawn.stream);
     match obj {
         Some(r) => {
@@ -275,7 +296,7 @@ pub fn list_added(doc: &Document) -> Vec<Added> {
 
 /// Add an item to a page (0-based). Returns its index among the page's added items.
 pub fn add_content(doc: &mut Document, page: usize, c: &Content) -> Result<usize, EditError> {
-    write(doc, page, c, None)?;
+    write(doc, page, c, None, false)?;
     Ok(list_added(doc).iter().filter(|a| a.page == page).count() - 1)
 }
 
@@ -293,7 +314,7 @@ pub fn update_content(doc: &mut Document, page: usize, index: usize, c: &Content
     if std::mem::discriminant(&a.content) != std::mem::discriminant(c) {
         return Err(EditError::Invalid("an item can't change between text and image".into()));
     }
-    write(doc, page, c, Some(a.obj))?;
+    write(doc, page, c, Some(a.obj), false)?;
     Ok(())
 }
 

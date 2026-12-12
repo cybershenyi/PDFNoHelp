@@ -1,15 +1,14 @@
 //! Window composition: the shell's title bar, mode bar, view rail, dock and page area.
 
 use craft::behavior::IconId;
-use craft::keymap::CommandRef;
-use craft::menu::ThemeChoice;
 use craft::theme::ModeChoice;
 use craft::ui::buttons::{Button, IconButton};
-use craft::ui::contract::{Bind, Outcome as _, Props as _, Show as _, ShowContainer as _};
-use craft::ui::menu::{Menu, MenuItem};
+use craft::ui::contract::{Bind, Entry, Outcome as _, Props as _, Show as _, ShowContainer as _, Trigger};
+use craft::ui::menu::Menu;
 use craft::ui::popover::DropVeil;
 use craft::ui::runtime::env::WindowKey;
 use craft::ui::shell::{AppShell, Slot, TitleBar};
+use craft::ui::style::Variant;
 
 use crate::panes::Place;
 use crate::{PdfCraftApp, side_panels};
@@ -85,7 +84,17 @@ fn window_body(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         if let Some(files) = files {
             dropped = Some(files.files.clone());
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(files) = files {
+            ui.ctx().data_mut(|m| m.insert_temp(crate::panels::seal::drop_id(), files.clone()));
+        }
         side_panels::dock(app, ui);
+        #[cfg(not(target_arch = "wasm32"))]
+        if files.is_some() && ui.ctx().data_mut(|m| m.remove_temp::<craft::ui::runtime::drag::OsFiles>(crate::panels::seal::drop_id())).is_none() {
+            dropped = None;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::panels::seal::overlay(app, ui);
     });
     if let Some(files) = dropped
         && !app.combine_showing()
@@ -103,36 +112,69 @@ fn window_body(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     }
 }
 
-/// The title bar: Home, the document tabs and Open, then the community, shortcuts, theme and
-/// Preferences buttons. The window's caption buttons are the bar's own.
+/// Title controls share the preferences used by the settings dialog.
+#[derive(Clone, Copy)]
+enum QuickChoice {
+    Language(&'static str),
+    Theme(ModeChoice),
+    Scale(Option<f32>),
+}
+
+fn quick_settings(ui: &mut egui::Ui, zh: bool, theme: ModeChoice, scale: Option<f32>) -> Option<QuickChoice> {
+    let mut choice = None;
+    use crate::{i18n, ui_scale};
+    let target = if zh { "en" } else { "zh-hans" };
+    if i18n::Lang::from_code(target).is_some()
+        && Button::new(if zh { "English" } else { "简体中文" })
+            .icon(IconId::new("languages"))
+            .variant(Variant::GHOST)
+            .tooltip(if zh { "界面语言 · 切换到英文" } else { "Switch to Simplified Chinese" })
+            .show(ui)
+            .clicked()
+    {
+        choice = Some(QuickChoice::Language(target));
+    }
+    let dark = match theme {
+        ModeChoice::System => ui.visuals().dark_mode,
+        ModeChoice::Dark => true,
+        ModeChoice::Light => false,
+    };
+    let label = match (zh, dark) {
+        (true, true) => "浅色",
+        (true, false) => "深色",
+        (false, true) => "Light",
+        (false, false) => "Dark",
+    };
+    if Button::new(label).icon(IconId::new(if dark { "sun" } else { "moon" })).variant(Variant::GHOST).tooltip(tl!("Display theme")).show(ui).clicked() {
+        choice = Some(QuickChoice::Theme(if dark { ModeChoice::Light } else { ModeChoice::Dark }));
+    }
+    let system = craft::ui::runtime::env::system_text_scale(ui.ctx()).unwrap_or(1.0);
+    let native = ui.ctx().native_pixels_per_point().unwrap_or(1.0);
+    let current = ui_scale::percent(ui_scale::drawn(scale, system, native));
+    let title = if zh { "界面缩放" } else { "Interface size" };
+    let shown = Button::new(format!("{current}%")).icon(IconId::new("zoom_in")).variant(Variant::GHOST).tooltip(title).show(ui);
+    let auto = ui_scale::percent(ui_scale::drawn(None, system, native));
+    let mut sizes = vec![Entry::new(0u16, format!("{} ({auto}%)", tl!("Automatic")))];
+    for p in ui_scale::PRESETS {
+        let mark = if scale.is_some() && current == u32::from(p) { "✓ " } else { "" };
+        sizes.push(Entry::new(p, format!("{mark}{p}%")));
+    }
+    if let Some(p) = Menu::new(title).opened_by(shown.response(), Trigger::Click).pick(ui, &sizes).picked {
+        choice = Some(QuickChoice::Scale((p != 0).then_some(f32::from(p) / 100.0)));
+    }
+    choice
+}
+
 fn title_bar(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
-    let (theme_icon, theme_label) = match app.theme_preference {
-        ModeChoice::System => ("monitor", tl!("Use system setting")),
-        ModeChoice::Light => ("sun", tl!("Light gray")),
-        ModeChoice::Dark => ("moon", tl!("Dark gray")),
-    };
-    // The button names the choice it shows; a click steps to the next one.
-    let theme_label = format!("{}: {theme_label}", tl!("Display theme"));
-    let embedded = app.embedded;
+    let zh = crate::i18n::Lang::from_pref(&app.language).code() == "zh-hans";
+    let (theme, scale) = (app.theme_preference, app.ui_scale);
+    let mut choice = None;
     let out = TitleBar::new()
         .trailing(|ui, _| {
-            // One click to the community, from anywhere in the app (hidden in embedded mode, #2490).
-            if !embedded {
-                Button::command("help.discord")
-                    .label("Discord")
-                    .icon(IconId::new("messages-square"))
-                    .tooltip(tl!("Join the ArtCraft Discord"))
-                    .show(ui);
+            if let Some(value) = quick_settings(ui, zh, theme, scale) {
+                choice = Some(value);
             }
-            IconButton::command(IconId::new("circle-help"), "help.shortcuts").show(ui);
-            let theme_button = IconButton::command(IconId::new(theme_icon), ThemeChoice::NextMode.command()).label(theme_label.clone()).show(ui);
-            let opener = theme_button.response().clone();
-            Menu::context(tl!("Appearance"), &opener).show(ui, |ui, _| {
-                let appearance = CommandRef::with_params("app.preferences", serde_json::json!({ "tab": "appearance" }));
-                MenuItem::command(appearance).label(tl!("Appearance settings…")).show(ui);
-            });
-            IconButton::command(IconId::new("settings"), "app.preferences").show(ui);
         })
         .show(ui, |ui, _| {
             let home = app.active.is_none() && !app.combine_showing();
@@ -143,6 +185,18 @@ fn title_bar(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
             doc_tabs::strip(app, ui, Place::Main);
         })
         .output;
+    if let Some(change) = choice {
+        match change {
+            QuickChoice::Language(code) => {
+                app.language = code.to_owned();
+                crate::i18n::set_current(crate::i18n::Lang::from_pref(code));
+            }
+            QuickChoice::Theme(mode) => app.set_theme_preference(mode),
+            QuickChoice::Scale(size) => app.ui_scale = size,
+        }
+        app.save_settings();
+        ctx.request_repaint();
+    }
     if out.close_requested {
         app.request_quit(&ctx);
     }

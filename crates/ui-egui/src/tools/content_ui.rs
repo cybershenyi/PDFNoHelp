@@ -315,7 +315,8 @@ impl MoveBackground {
         };
         let Some(p) = doc.info.pages.get(page) else { return };
         let max_side = ctx.input(|i| i.max_texture_side) as f32;
-        let scale = scale.min(crate::canvas::BASE_SIDE.min(max_side) / p.width.max(p.height).max(1.0));
+        let cap = if self.picture { 1280.0 } else { crate::canvas::BASE_SIDE };
+        let scale = scale.min(cap.min(max_side) / p.width.max(p.height).max(1.0));
         let tag = (scale * 1000.0) as u64;
         if self.tag != Some(tag) {
             for r in [renderer, item_renderer] {
@@ -1209,18 +1210,17 @@ fn aligned_galley(
 
 /// How to use the tools, under the Add content list.
 pub(crate) fn hint(ui: &mut egui::Ui) {
-    let _ = Text::new(tl!(
-        "Click on the page to add text; each click starts a new box, and ✓ finishes. Drag items to move them, drag a corner to resize, double-click text to edit it."
-    ))
-    .shade(Shade::Faint)
-    .show(ui);
+    let msg = if crate::i18n::current().code().starts_with("zh") {
+        "单击添加文本，双击编辑。拖动可移动，拖动边角可调整大小。"
+    } else { "Click to add text. Double-click to edit. Drag to move or resize from a corner." };
+    ui.add(egui::Label::new(egui::RichText::new(msg).color(egui::Color32::from_gray(130))).wrap());
 }
 
 impl crate::PdfCraftApp {
     /// Pick an image file for the active document, read it, and call `then` with its name and
     /// bytes on the frame the answer arrives, and only if that document is still the active one.
     #[cfg(not(target_arch = "wasm32"))]
-    fn pick_image(&mut self, title: &str, then: impl FnOnce(&mut Self, &egui::Context, String, Vec<u8>) + 'static) {
+    pub(crate) fn pick_image(&mut self, title: &str, then: impl FnOnce(&mut Self, &egui::Context, String, Vec<u8>) + 'static) {
         let request = craft::host::PickRequest::open("image")
             .title(title)
             .filter(tl!("Images"), &["png", "jpg", "jpeg", "tif", "tiff", "gif", "bmp", "jp2", "j2k", "jpx"]);

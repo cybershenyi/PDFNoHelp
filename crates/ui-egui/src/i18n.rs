@@ -537,6 +537,10 @@ fn lower_turkish(c: char) -> std::char::ToLowercase {
     }
 }
 
+pub fn product_name() -> &'static str {
+    if current().code().starts_with("zh") { "PDF不求人" } else { "PDFSolo" }
+}
+
 pub fn current() -> Lang {
     CURRENT.get()
 }

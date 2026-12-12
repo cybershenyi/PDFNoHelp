@@ -180,7 +180,7 @@ pub(crate) struct PagePart {
     tip_below: bool,
     stacking: Option<u32>,
     passes_drag: bool,
-    context_only: bool,
+    pub(super) context_only: bool,
     hover_only: bool,
     focusable: bool,
 }

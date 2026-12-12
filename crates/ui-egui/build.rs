@@ -44,7 +44,9 @@ fn craft_i18n() -> String {
     println!("cargo::rerun-if-env-changed=CRAFT_I18N_DIR");
     println!("cargo::rerun-if-env-changed=CRAFT_I18N_REQUIRED");
     let required = std::env::var("CRAFT_I18N_REQUIRED").is_ok_and(|v| v.trim() == "1");
-    let entries = match std::env::var_os("CRAFT_I18N_DIR").filter(|d| !d.is_empty()) {
+    let local = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../_deps/craft-i18n");
+    println!("cargo::rerun-if-changed={}", local.display());
+    let entries = match std::env::var_os("CRAFT_I18N_DIR").filter(|d| !d.is_empty()).or_else(|| local.is_dir().then(|| local.into_os_string())) {
         // Not canonicalized: on Windows that gives `\\?\C:\…`, which `include_str!` can't read.
         Some(dir) => match locales(&std::path::PathBuf::from(dir).join("locales")) {
             Ok(entries) => entries,
@@ -66,7 +68,13 @@ fn craft_i18n() -> String {
     for (code, shared, app) in entries {
         // `{:?}` escapes the path (Windows backslashes) as a Rust string literal.
         let shared = shared.map_or_else(|| "\"\"".to_string(), |p| format!("include_str!({p:?})"));
-        let _ = writeln!(o, "    ({code:?}, {shared}, include_str!({app:?})),");
+        if code == "zh-hans" {
+            let extra = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/i18n/zh-hans-extra.tsv");
+            println!("cargo::rerun-if-changed={}", extra.display());
+            let _ = writeln!(o, r#"    ({code:?}, {shared}, concat!(include_str!({app:?}), "\n", include_str!({extra:?}))),"#);
+        } else {
+            let _ = writeln!(o, "    ({code:?}, {shared}, include_str!({app:?})),");
+        }
     }
     o.push_str("];\n");
     o

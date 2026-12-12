@@ -1,0 +1,551 @@
+//! Stamp position is a fraction of the usable page after subtracting the physical stamp size.
+use crate::PdfCraftApp;
+use pdfcraft_engine::{Edit, SignatureImage};
+use std::sync::Arc;
+
+#[derive(Clone)]
+struct Draft {
+    image: Option<(Arc<egui::ColorImage>, egui::TextureHandle, egui::TextureHandle)>,
+    original: Option<Arc<Vec<u8>>>,
+    square: bool,
+    angle: f64,
+    offset: egui::Vec2,
+    live: bool,
+    size: f64,
+    multiply: bool,
+    fixed: bool,
+    all: bool,
+    anchor: egui::Vec2,
+}
+
+impl Default for Draft {
+    fn default() -> Self {
+        Self {
+            angle: 0.,
+            offset: egui::Vec2::ZERO,
+            live: false,
+            image: None,
+            original: None,
+            square: false,
+            size: 4.2,
+            multiply: true,
+            fixed: false,
+            all: false,
+            anchor: egui::vec2(0.8, 0.8),
+        }
+    }
+}
+
+// Measure visible ink, not transparent padding or the white margins of a scan.
+fn trim(image: SignatureImage) -> Result<SignatureImage, String> {
+    let [w, h] = image.size();
+    let (mut left, mut top, mut right, mut bottom) = (w, h, 0, 0);
+    for (i, pixel) in image.rgba().chunks_exact(4).enumerate() {
+        if pixel[3] > 15 && pixel[..3].iter().any(|&v| v < 235) {
+            left = left.min(i % w);
+            right = right.max(i % w + 1);
+            top = top.min(i / w);
+            bottom = bottom.max(i / w + 1);
+        }
+    }
+    if right <= left || bottom <= top {
+        return Err("图片中未找到可见印章".into());
+    }
+    let mut rgba = Vec::with_capacity((right - left) * (bottom - top) * 4);
+    for y in top..bottom {
+        rgba.extend_from_slice(&image.rgba()[(y * w + left) * 4..(y * w + right) * 4]);
+    }
+    SignatureImage::from_rgba((right - left) as u32, (bottom - top) as u32, rgba).map_err(|e| e.to_string())
+}
+
+fn decode_stamp(bytes: &[u8]) -> Result<SignatureImage, String> {
+    match SignatureImage::from_bytes(bytes) {
+        Ok(img) => Ok(img),
+        Err(error) => {
+            #[cfg(target_os = "macos")]
+            {
+                use std::{
+                    io::Write,
+                    process::{Command, Stdio},
+                };
+                if bytes.len() > 128 << 20 {
+                    return Err("图片超过 128 MB".into());
+                }
+                let helper = std::env::current_exe().map_err(|e| e.to_string())?.with_file_name("PDFSoloImages");
+                let mut child =
+                    Command::new(helper).arg("--normalize-stamp").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
+                if let Some(mut stdin) = child.stdin.take() {
+                    let _ = stdin.write_all(bytes);
+                }
+                let output = child.wait_with_output().map_err(|e| e.to_string())?;
+                if output.status.success() {
+                    return SignatureImage::from_bytes(&output.stdout).map_err(|e| e.to_string());
+                }
+            }
+            Err(error.to_string())
+        }
+    }
+}
+
+use craft::behavior::DropOperation;
+use craft::ui::primitives::textures::TextureState;
+use craft::ui::runtime::drag::{self, DropMark, DropTarget, DropZone, OsFiles};
+use egui::{Color32, Id, Pos2, Rect, Sense, Stroke, Vec2, pos2, vec2};
+
+struct StampTarget(Rect);
+impl DropTarget<OsFiles> for StampTarget {
+    type Drop = OsFiles;
+    fn accept(&self, files: &OsFiles, at: Pos2, _: DropOperation) -> Option<OsFiles> {
+        (self.0.contains(at) && !files.files.is_empty()).then(|| files.clone())
+    }
+    fn mark(&self, _: &OsFiles) -> DropMark {
+        DropMark::Into(self.0)
+    }
+}
+fn tr(cn: &'static str, en: &'static str) -> &'static str {
+    if crate::i18n::current().code().starts_with("zh") { cn } else { en }
+}
+fn load(app: &mut PdfCraftApp, ctx: &egui::Context, key: Id, mut d: Draft, bytes: &[u8]) {
+    match decode_stamp(bytes).and_then(trim) {
+        Ok(img) => {
+            let pixels = egui::ColorImage::from_rgba_unmultiplied(img.size(), img.rgba());
+            let mut cutout = pixels.clone();
+            for c in &mut cutout.pixels {
+                *c = ink(*c, Color32::WHITE);
+            }
+            let source = Arc::new(pixels);
+            d.original = Some(img.bytes().clone());
+            d.image = Some((
+                source.clone(),
+                ctx.load_texture("seal", egui::ImageData::Color(source), egui::TextureOptions::LINEAR),
+                ctx.load_texture("seal-ink", cutout, egui::TextureOptions::LINEAR),
+            ));
+            d.angle = 0.;
+            d.size = if d.square { 2. } else { 4.2 };
+            d.live = true;
+            ctx.data_mut(|m| m.insert_temp(key, d));
+            ctx.request_repaint();
+        }
+        Err(e) => app.notify_error(format!("导入印章失败：{e}")),
+    }
+}
+const UV: Rect = Rect::from_min_max(Pos2::ZERO, pos2(1., 1.));
+impl Draft {
+    fn side(&self) -> f64 {
+        self.size * 72. / 2.54
+    }
+    fn span(&self) -> f64 {
+        let (s, c) = self.angle.to_radians().sin_cos();
+        self.side() * (s.abs() + c.abs())
+    }
+    fn center(&self, wh: Vec2) -> Vec2 {
+        let free = (wh - Vec2::splat(self.span() as f32)).max(Vec2::ZERO);
+        wh * 0.5 + free * (self.anchor - Vec2::splat(0.5))
+    }
+    fn place(&mut self, wh: Vec2, center: Vec2) {
+        let span = Vec2::splat(self.span() as f32);
+        self.anchor = ((center - span * 0.5) / (wh - span).max(Vec2::splat(0.001))).clamp(Vec2::ZERO, Vec2::splat(1.));
+        self.live = true;
+    }
+    fn paint(&self, painter: &egui::Painter, center: Pos2, scale: f32, turn: u16, blend: Option<egui::TextureHandle>) {
+        if let Some((_, plain, _)) = &self.image {
+            let tex = blend.as_ref().unwrap_or(plain);
+            let mut mesh = egui::Mesh::with_texture(tex.id());
+            mesh.add_rect_with_uv(Rect::from_center_size(center, Vec2::splat(self.side() as f32 * scale)), UV, Color32::WHITE);
+            mesh.rotate(egui::emath::Rot2::from_angle((self.angle as f32 + turn as f32).to_radians()), center);
+            painter.add(egui::Shape::mesh(mesh));
+        }
+    }
+}
+pub(crate) fn drop_id() -> Id {
+    Id::unique("solo-window-drop")
+}
+fn live_id() -> Id {
+    Id::unique("solo-live-seal")
+}
+pub(crate) fn overlay(app: &PdfCraftApp, ui: &egui::Ui) {
+    let Some(d) = ui.ctx().data_mut(|m| m.remove_temp::<Draft>(live_id())) else { return };
+    let Some((i, id)) = app.active_ids() else { return };
+    let Some(doc) = app.session.get(id) else { return };
+    let view = &app.views[i];
+    let clip = view.viewport_rect();
+    for placed in &view.session.placed {
+        if !d.all && placed.page != view.current() {
+            continue;
+        }
+        let Some(p) = doc.info.pages.get(placed.page) else { continue };
+        let Some(xf) = view.page_xform(placed.page) else { continue };
+        let wh = vec2(p.width, p.height);
+        let norm = d.center(wh) / wh;
+        let center = xf.norm_to_screen(norm.x, norm.y);
+        let scale = if view.view.rotation % 180 == 0 { placed.rect.width() } else { placed.rect.height() } / p.width;
+        d.paint(
+            &ui.painter().with_clip_rect(clip.intersect(placed.rect)),
+            center,
+            scale,
+            view.view.rotation,
+            d.preview(app, ui.ctx(), placed.page, false),
+        );
+    }
+}
+fn header(ui: &mut egui::Ui, key: Id) -> bool {
+    let mut open = ui.ctx().data_mut(|m| m.get_temp::<bool>(key)).unwrap_or(false);
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.), Sense::click());
+    let label = tr("盖章", "Stamp");
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    if resp.clicked() {
+        open = !open;
+        ui.ctx().data_mut(|m| m.insert_temp(key, open));
+    }
+    let paint = ui.painter();
+    if resp.hovered() || open {
+        paint.rect_filled(r, 5., Color32::from_rgba_unmultiplied(64, 136, 255, 28));
+    }
+    let color = ui.visuals().text_color();
+    let line = Stroke::new(1.45, color);
+    let c = r.left_center() + vec2(15., 0.);
+    let pt = |x, y| c + vec2(x, y);
+    paint.add(egui::Shape::line(
+        vec![
+            pt(-6., 4.),
+            pt(-6., 2.),
+            pt(-5., 1.),
+            pt(-2., 0.),
+            pt(-2., -2.),
+            pt(-3., -5.),
+            pt(-2., -7.),
+            pt(2., -7.),
+            pt(3., -5.),
+            pt(2., -2.),
+            pt(2., 0.),
+            pt(5., 1.),
+            pt(6., 2.),
+            pt(6., 4.),
+            pt(-6., 4.),
+        ],
+        line,
+    ));
+    paint.line_segment([pt(-6., 7.), pt(6., 7.)], line);
+    paint.text(pt(15., 0.), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(14.), color);
+    let a = r.right_center() - vec2(14., 0.);
+    let dy = if open { -2. } else { 2. };
+    paint.add(egui::Shape::line(vec![a + vec2(-4., -dy), a + vec2(0., dy), a + vec2(4., -dy)], line));
+    open
+}
+pub(super) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+    let Some((i, id)) = app.active_ids() else { return };
+    let key = Id::unique(("solo-stamp", format!("{id:?}")));
+    let mut d = ui.ctx().data_mut(|m| m.get_temp::<Draft>(key)).unwrap_or_default();
+    let dark = match app.theme_preference {
+        craft::theme::ModeChoice::Dark => true,
+        craft::theme::ModeChoice::Light => false,
+        _ => ui.visuals().dark_mode,
+    };
+    let mut pick = false;
+    let mut apply = false;
+    let mut drop = None;
+    ui.scope(|ui| {
+        *ui.visuals_mut() = if dark { egui::Visuals::dark() } else { egui::Visuals::light() };
+        ui.visuals_mut().override_text_color = Some(if dark { Color32::from_gray(238) } else { Color32::from_gray(38) });
+        if !header(ui, key.with("header")) {
+            return;
+        }
+        ui.spacing_mut().item_spacing = vec2(5., 6.);
+        ui.spacing_mut().interact_size.y = 25.;
+        ui.spacing_mut().button_padding = vec2(8., 4.);
+        let widgets = &mut ui.visuals_mut().widgets;
+        for w in [&mut widgets.inactive, &mut widgets.active, &mut widgets.hovered, &mut widgets.open, &mut widgets.noninteractive] {
+            w.corner_radius = egui::CornerRadius::same(5);
+            w.expansion = 0.;
+        }
+        ui.add_space(4.);
+        let (r, hit) = ui.allocate_exact_size(vec2(ui.available_width(), 45.), Sense::click());
+        let zone = DropZone::new(ui.layer_id(), r.intersect(ui.clip_rect()));
+        drop = drag::zone_target(ui, hit.id, zone, &StampTarget(zone.rect()));
+        // When the OS delivers a drop in a single frame, the window may take it
+        // before the panel has registered its more specific drop zone.
+        let host = craft::ui::runtime::windows::WindowHost::of(ui.ctx());
+        let event_pos = ui.input(|i| {
+            i.events.iter().rev().find_map(|e| match e {
+                egui::Event::PointerMoved(p) => Some(*p),
+                _ => None,
+            })
+        });
+        let at = event_pos.or_else(|| host.pointer_in(ui.ctx().viewport_id())).or_else(|| ui.input(|i| i.pointer.latest_pos()));
+        if at.is_some_and(|p| zone.rect().contains(p))
+            && !app.modal_open()
+            && let Some(files) = ui.ctx().data_mut(|m| m.remove_temp::<OsFiles>(drop_id()))
+        {
+            drop = Some(files);
+        }
+        let hover = hit.hovered() || drag::winning(ui.ctx(), hit.id, 0);
+        let ink = if dark { Color32::from_rgb(140, 193, 255) } else { Color32::from_rgb(22, 93, 186) };
+        if hover {
+            ui.painter().rect_filled(r, 4., ink.gamma_multiply(0.16));
+        }
+        let b = r.shrink(1.);
+        ui.painter().extend(egui::Shape::dashed_line(
+            &[b.left_top(), b.right_top(), b.right_bottom(), b.left_bottom(), b.left_top()],
+            Stroke::new(if hover { 2. } else { 1. }, ink),
+            5.,
+            3.,
+        ));
+        let prompt = tr("＋ 拖入印章图片，或点击添加", "+ Drop or choose image");
+        let text = if r.width() < 165. { tr("＋ 拖入或点击添加", "＋ Drop or add") } else { prompt };
+        ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(12.), ink);
+        hit.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, prompt));
+        pick = hit.clicked();
+        let prev = d.clone();
+        ui.horizontal(|ui| {
+            if ui.selectable_value(&mut d.square, false, tr("圆章", "Round")).changed() {
+                d.size = 4.2;
+            }
+            if ui.selectable_value(&mut d.square, true, tr("方形人名章", "Square")).changed() {
+                d.size = 2.;
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.add_sized([68., 23.], egui::Label::new(if d.square { tr("边长", "Side") } else { tr("直径", "Diameter") }));
+            ui.add_sized([85., 23.], egui::DragValue::new(&mut d.size).speed(0.01).range(0.1..=50.).fixed_decimals(2).suffix(" cm"));
+        });
+        if d.square {
+            ui.small(tr("建议边长 1.5–2.5 厘米", "Suggested 1.5–2.5 cm"));
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.add_sized([68., 23.], egui::Label::new(tr("旋转角度", "Angle")));
+            ui.add_sized([85., 23.], egui::DragValue::new(&mut d.angle).speed(0.2).range(-180.0..=180.).fixed_decimals(1).suffix("°"));
+        });
+        ui.horizontal_wrapped(|ui| {
+            if ui.button(tr("回正", "Reset")).clicked() {
+                d.angle = 0.;
+            }
+            if ui.button(tr("随机旋转 ±15°", "Random ±15°")).clicked() {
+                let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().subsec_nanos();
+                d.angle = (f64::from(t % 301) - 150.) / 10.;
+            }
+        });
+        let width = ui.available_width().floor() - 4.;
+        for (value, label) in [(false, tr("置于顶层", "On top")), (true, tr("正片叠底（保留文字）", "Multiply"))] {
+            if ui.add_sized([width, 26.], egui::Button::new(label).selected(d.multiply == value).corner_radius(5)).clicked() {
+                d.multiply = value;
+            }
+        }
+        ui.add_space(1.);
+        for (flag, label) in [(&mut d.all, tr("盖在每一页", "All pages")), (&mut d.fixed, tr("固定在页面内“焊死”", "Merge into page"))]
+        {
+            let text = format!("{}  {label}", if *flag { "✓" } else { "＋" });
+            if ui.add_sized([width, 26.], egui::Button::new(text).selected(*flag).corner_radius(5)).clicked() {
+                *flag = !*flag;
+            }
+        }
+        if d.fixed {
+            ui.small(tr("合入页面，减少误移动。证书签名请使用“电子签名”。", "Merge as artwork. Use E-Sign for certificates."));
+        }
+        if d.image.is_none() {
+            return;
+        }
+        let view = &app.views[i];
+        let current = view.current();
+        let Some(p) = app.session.get(id).and_then(|doc| doc.info.pages.get(current)) else { return };
+        let wh = vec2(p.width, p.height);
+        if (d.angle, d.size, d.all, d.multiply) != (prev.angle, prev.size, prev.all, prev.multiply) {
+            d.place(wh, prev.center(wh));
+        }
+        let scale = ui.available_width() / wh.x;
+        ui.small(tr("拖动定位 · 拖动蓝点旋转", "Drag to move · Blue handle to rotate"));
+        let (page, resp) = ui.allocate_exact_size(wh * scale, Sense::click_and_drag());
+        let painter = ui.painter().with_clip_rect(ui.clip_rect().intersect(page));
+        painter.rect_filled(page, 1., Color32::WHITE);
+        if let Some(placed) = view.session.placed.iter().find(|v| v.page == current)
+            && let TextureState::Ready(t) = &placed.picture
+        {
+            let mut mesh = egui::Mesh::with_texture(t.id);
+            let size = if view.view.rotation % 180 == 0 { page.size() } else { vec2(page.height(), page.width()) };
+            mesh.add_rect_with_uv(Rect::from_center_size(page.center(), size), UV, Color32::from_white_alpha(136));
+            mesh.rotate(egui::emath::Rot2::from_angle(-(view.view.rotation as f32).to_radians()), page.center());
+            painter.add(egui::Shape::mesh(mesh));
+        }
+        if !dark {
+            painter.rect_stroke(page, 1., Stroke::new(1., Color32::from_gray(205)), egui::StrokeKind::Inside);
+        }
+        let center = page.min + d.center(wh) * scale;
+        let radius = d.side() as f32 * scale / 2.;
+        let handle = |a: f64| center + Vec2::angled(a.to_radians() as f32 - std::f32::consts::FRAC_PI_2) * (radius - 4.).max(2.);
+        let knob = ui.interact(Rect::from_center_size(handle(d.angle), Vec2::splat(14.)), key.with("turn"), Sense::drag());
+        if knob.dragged()
+            && let Some(at) = knob.interact_pointer_pos()
+        {
+            d.angle = f64::from(((at - center).angle().to_degrees() + 270.).rem_euclid(360.) - 180.);
+            d.place(wh, (center - page.min) / scale);
+        } else if (resp.clicked() || resp.dragged())
+            && let Some(at) = resp.interact_pointer_pos()
+        {
+            if resp.drag_started() || resp.clicked() {
+                let start = ui.input(|v| v.pointer.press_origin()).unwrap_or(at);
+                d.offset = if !resp.clicked() && center.distance(start) < radius { start - center } else { Vec2::ZERO };
+            }
+            d.place(wh, (at - page.min - d.offset) / scale);
+        }
+        let center = page.min + d.center(wh) * scale;
+        d.paint(&painter, center, scale, 0, d.preview(app, ui.ctx(), current, true));
+        let knob_pos = center + Vec2::angled(d.angle.to_radians() as f32 - std::f32::consts::FRAC_PI_2) * (radius - 4.).max(2.);
+        painter.circle(knob_pos, 4., ink, Stroke::new(1., Color32::WHITE));
+        if resp.dragged() || knob.dragged() {
+            ui.ctx().request_repaint();
+        }
+        ui.horizontal_wrapped(|ui| {
+            apply = ui.button(if d.all { tr("确认盖在每一页", "Stamp all pages") } else { tr("确认盖章", "Apply stamp") }).clicked();
+            if ui.button(tr("清除印章图片", "Clear image")).clicked() {
+                d.image = None;
+                d.original = None;
+                d.live = false;
+            }
+        });
+        if d.live && !apply {
+            ui.ctx().data_mut(|m| m.insert_temp(live_id(), d.clone()));
+        }
+    });
+    if let Some(files) = drop {
+        let data = files.files.first().and_then(|f| {
+            f.bytes.as_ref().map(|v| v.to_vec()).or_else(|| {
+                let path = f.path.as_ref()?;
+                if path.metadata().ok()?.len() > 128 << 20 {
+                    return None;
+                }
+                std::fs::read(path).ok()
+            })
+        });
+        if let Some(data) = data {
+            load(app, ui.ctx(), key, d, &data)
+        } else {
+            app.notify_error("无法读取印章图片".to_string());
+        }
+        return;
+    }
+    if pick {
+        let saved = d.clone();
+        app.pick_image(tr("导入印章图片", "Import stamp"), move |app, ctx, _, bytes| load(app, ctx, key, saved, &bytes));
+    }
+    if apply
+        && let Some(bytes) = &d.original
+        && let Some(doc) = app.session.get(id)
+    {
+        let page = app.views[i].current();
+        let mut pages = Vec::new();
+        let side = d.span();
+        for (index, p) in doc.info.pages.iter().enumerate() {
+            if !d.all && index != page {
+                continue;
+            }
+            let (w, h) = (f64::from(p.width) - side, f64::from(p.height) - side);
+            if w < 0. || h < 0. {
+                app.notify_error(format!("印章大于第 {} 页，请减小尺寸", index + 1));
+                return;
+            }
+            let x = w * f64::from(d.anchor.x);
+            let y = h * (1. - f64::from(d.anchor.y));
+            pages.push((index, [x, y, x + side, y + side]));
+        }
+        let before = doc.added().iter().filter(|a| a.page == page).count();
+        let edit = Edit::PlaceSeal { pages, name: "seal.png".into(), bytes: bytes.clone(), multiply: d.multiply, fixed: d.fixed, angle: d.angle };
+        if app.apply_edit(ui.ctx(), edit) {
+            d.live = false;
+            if !d.fixed {
+                app.views[i].session.content.selected = Some((page, before));
+                app.views[i].session.content.select_added = Some((page, before));
+            }
+        }
+    }
+    ui.ctx().data_mut(|m| m.insert_temp(key, d));
+}
+// Split white out of premultiplied ink. Source-over then gives exactly
+// dst*(1-alpha+src) with no opaque patch around the stamp.
+fn ink(src: Color32, bg: Color32) -> Color32 {
+    let [r, g, b, a] = src.to_array();
+    let white = r.min(g).min(b).min(a);
+    let mul = |v: u8, d: u8| ((u16::from(v - white) * u16::from(d) + 127) / 255) as u8;
+    Color32::from_rgba_premultiplied(mul(r, bg.r()), mul(g, bg.g()), mul(b, bg.b()), a - white)
+}
+
+#[derive(Clone)]
+struct Sheet {
+    key: Id,
+    raster: Arc<std::sync::OnceLock<Option<egui::ColorImage>>>,
+}
+#[derive(Clone)]
+struct Blend {
+    key: Id,
+    tex: egui::TextureHandle,
+}
+impl Draft {
+    fn preview(&self, app: &PdfCraftApp, ctx: &egui::Context, page: usize, faded: bool) -> Option<egui::TextureHandle> {
+        if !self.multiply {
+            return None;
+        }
+        let (source, plain, cutout) = self.image.as_ref()?;
+        let (_, id) = app.active_ids()?;
+        let doc = app.session.get(id)?;
+        let p = doc.info.pages.get(page)?;
+        let wh = vec2(p.width, p.height);
+        let center = self.center(wh);
+        let slot = Id::unique(("stamp-sheet", page % 6));
+        let token = Id::unique((format!("{id:?}"), doc.edit_generation(), page, Arc::as_ptr(&doc.display) as usize));
+        let sheet = ctx.data_mut(|m| m.get_temp::<Sheet>(slot));
+        let Some(sheet) = sheet.filter(|s| s.key == token) else {
+            // Keep a bounded number of rasters. Additional tiny visible pages use the cutout.
+            if !faded && app.views[app.active_ids()?.0].current().abs_diff(page) > 2 {
+                return Some(cutout.clone());
+            }
+            let raster = Arc::new(std::sync::OnceLock::new());
+            ctx.data_mut(|m| m.insert_temp(slot, Sheet { key: token, raster: raster.clone() }));
+            let bytes = doc.display.clone();
+            let config = app.session.render_config(id).unwrap_or_default().on_screen();
+            let scale = (2048. / wh.max_elem().max(1.)).min(3.);
+            let wake = ctx.clone();
+            let _ = std::thread::Builder::new().name("stamp-preview".into()).spawn(move || {
+                use pdfcraft_render::{PageRenderer, RenderRequest, RequestKind};
+                let out = PageRenderer::new(bytes, config).render(RenderRequest {
+                    page,
+                    scale,
+                    kind: RequestKind::Pixels,
+                    tile: None,
+                    tag: 0,
+                    preview: false,
+                });
+                let _ = raster.set(
+                    (out.error.is_none() && out.width > 0 && out.height > 0)
+                        .then(|| crate::canvas::texture_image([out.width as usize, out.height as usize], out.rgba)),
+                );
+                wake.request_repaint();
+            });
+            return Some(cutout.clone());
+        };
+        let Some(Some(bg)) = sheet.raster.get() else { return Some(cutout.clone()) };
+        let key = token.with((plain.id(), center.x.to_bits(), center.y.to_bits(), self.angle.to_bits(), self.size.to_bits(), faded));
+        let cache = slot.with(faded);
+        if let Some(old) = ctx.data_mut(|m| m.get_temp::<Blend>(cache)).filter(|v| v.key == key) {
+            return Some(old.tex);
+        }
+        let side = self.side() as f32;
+        let n = ((side * bg.width() as f32 / wh.x).ceil() as usize).clamp(64, 768);
+        let turn = egui::emath::Rot2::from_angle(self.angle.to_radians() as f32);
+        let mut pixels = Vec::with_capacity(n * n);
+        for y in 0..n {
+            for x in 0..n {
+                let src = source[((2 * x + 1) * source.width() / (2 * n), (2 * y + 1) * source.height() / (2 * n))];
+                if src == Color32::WHITE || src.a() == 0 {
+                    pixels.push(Color32::TRANSPARENT);
+                    continue;
+                }
+                let pt = (center + turn * ((vec2(x as f32 + 0.5, y as f32 + 0.5) / n as f32 - Vec2::splat(0.5)) * side)) / wh;
+                let dst =
+                    bg[(((pt.x * bg.width() as f32) as usize).min(bg.width() - 1), ((pt.y * bg.height() as f32) as usize).min(bg.height() - 1))];
+                let fade = |v: u8| 119 + ((u16::from(v) * 136 + 127) / 255) as u8;
+                pixels.push(ink(src, if faded { Color32::from_rgb(fade(dst.r()), fade(dst.g()), fade(dst.b())) } else { dst }));
+            }
+        }
+        let tex = ctx.load_texture("stamp-multiply", egui::ColorImage::new([n, n], pixels), egui::TextureOptions::LINEAR);
+        ctx.data_mut(|m| m.insert_temp(cache, Blend { key, tex: tex.clone() }));
+        Some(tex)
+    }
+}

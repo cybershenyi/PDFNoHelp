@@ -149,6 +149,17 @@ impl PdfCraftApp {
             self.cancel_text_copies();
             return self.put_text(&names);
         }
+        if self.quick_tool == QuickTool::EditText && self.views.get(i).is_some_and(|v| v.session.objects.count() == 0) {
+            use pdfcraft_engine::{ObjectKind, ObjectTarget};
+            let session = &self.views[i].session;
+            let one = session.content.selected.map(|(p, index)| (p, ObjectTarget { kind: ObjectKind::Added, index }))
+                .or_else(|| session.line_editor.as_ref().filter(|ed| !ed.has_changes() && ed.selection.is_none_or(|s| s.is_empty()))
+                    .map(|ed| (ed.page, ObjectTarget { kind: ObjectKind::Text, index: ed.block })))
+                .or_else(|| session.image_selection.as_ref().map(|sel| (sel.page, ObjectTarget { kind: ObjectKind::Image, index: sel.index })));
+            if let Some((page, target)) = one {
+                return self.copy_targets(ctx, i, page, vec![target], false);
+            }
+        }
         // Objects selected together in Edit a PDF take the copy.
         if self.quick_tool == QuickTool::EditText && self.views.get(i).is_some_and(|v| v.session.objects.count() > 0) {
             return self.copy_objects(ctx, i, false);
@@ -284,7 +295,12 @@ impl PdfCraftApp {
     /// document, and put their text (or else their first picture) on the system clipboard for
     /// other applications. A cut then deletes them, as one undo step.
     pub(crate) fn copy_objects(&mut self, ctx: &egui::Context, i: usize, cut: bool) -> bool {
-        let Some((id, Some((page, targets)))) = self.views.get(i).map(|v| (v.id, v.session.objects.selection())) else { return false };
+        let Some((page, targets)) = self.views.get(i).and_then(|v| v.session.objects.selection()) else { return false };
+        self.copy_targets(ctx, i, page, targets, cut)
+    }
+
+    fn copy_targets(&mut self, ctx: &egui::Context, i: usize, page: usize, targets: Vec<pdfcraft_engine::ObjectTarget>, cut: bool) -> bool {
+        let id = self.views[i].id;
         if !self.may_copy(id) {
             return false;
         }
@@ -340,6 +356,25 @@ impl PdfCraftApp {
 
     /// Paste in Edit a PDF: the copied objects onto the current page of tab `i`, as page content
     /// that draws the same (one undo step), and selected.
+    pub(crate) fn paste_other_pages(&mut self, ctx: &egui::Context, i: usize, current: usize) {
+        let Some(doc) = self.session.get(self.views[i].id) else { return };
+        let Some(clipboard) = &self.object_clipboard else { return };
+        if !doc.allows_modification() || current >= doc.info.pages.len() { return; }
+        let clip = std::sync::Arc::new(clipboard.clip().clone());
+        let mut edits = Vec::new();
+        for page in 0..doc.info.pages.len() {
+            if page == current { continue; }
+            let offset = match doc.object_paste_offset(page, &clip, 0) {
+                Ok(offset) => offset,
+                Err(e) => { self.notify_error(e); return; }
+            };
+            edits.push(pdfcraft_engine::Edit::PasteObjects { page, clip: clip.clone(), offset });
+        }
+        if !edits.is_empty() {
+            self.apply_edit(ctx, pdfcraft_engine::Edit::Batch { label: "粘贴到其他所有页面".into(), edits });
+        }
+    }
+
     pub(crate) fn paste_objects(&mut self, ctx: &egui::Context, i: usize) -> bool {
         let Some((id, page)) = self.views.get(i).map(|v| (v.id, v.current())) else { return false };
         let (Some(doc), Some(clipboard)) = (self.session.get(id), self.object_clipboard.as_mut()) else { return false };
@@ -348,8 +383,8 @@ impl PdfCraftApp {
             return false;
         }
         let before = doc.editable_objects(page).unwrap_or_default();
-        let edit = match clipboard.paste(doc, page) {
-            Ok(edit) => edit,
+        let edit = match doc.object_paste_offset(page, clipboard.clip(), 0) {
+            Ok(offset) => pdfcraft_engine::Edit::PasteObjects { page, clip: std::sync::Arc::new(clipboard.clip().clone()), offset },
             Err(e) => {
                 self.notify_error(e);
                 return false;

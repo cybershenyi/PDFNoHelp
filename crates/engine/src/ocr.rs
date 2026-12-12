@@ -18,11 +18,18 @@ pub use pdfcraft_ocr::addon_manifest;
 #[cfg(not(target_arch = "wasm32"))]
 pub use pdfcraft_ocr::addons;
 pub use pdfcraft_ocr::{
-    ConfidenceBand, DETECTION_MODEL, LANGUAGES, Line, MergeStrategy, Models, Ocr, OcrError, OcrImage, PlacedWord, RECOGNITION_MODEL, Recognizer,
+    ConfidenceBand, DETECTION_MODEL, Line, MergeStrategy, Models, Ocr, OcrError, OcrImage, PlacedWord, RECOGNITION_MODEL, Recognizer,
     StrategyOutcome, Word, band_for, is_suspect, lines_from_json, low_confidence,
 };
 
 use crate::{DocId, Edit, EditError, Session};
+
+#[cfg(target_os = "macos")]
+mod vision;
+#[cfg(target_os = "macos")]
+pub const LANGUAGES: &[(&str, &str)] = &[("zh", "Chinese (Simplified) and English"), ("en", "English")];
+#[cfg(not(target_os = "macos"))]
+pub use pdfcraft_ocr::LANGUAGES;
 
 pub mod dictionary;
 pub(crate) mod layer;
@@ -497,6 +504,10 @@ pub fn engines_status() -> Vec<EngineStatus> {
 pub fn engines_status_for(settings: &OcrSettings) -> Vec<EngineStatus> {
     let ocrs = ocrs_loaded() || Models::find().is_some();
     let mut out = vec![EngineStatus { id: "ocrs", available: ocrs, why_not: (!ocrs).then(models_missing), program: None, version: None }];
+    #[cfg(target_os = "macos")]
+    if vision::Vision::bundled().is_some() {
+        out.push(EngineStatus { id: "apple-vision", available: true, why_not: None, program: None, version: None });
+    }
     #[cfg(not(target_arch = "wasm32"))]
     {
         let configured = configured_tesseract(settings);
@@ -539,6 +550,11 @@ fn configured_tesseract(settings: &OcrSettings) -> Option<String> {
 /// asks for. "Automatic" is an ensemble when both engines are available; a named engine that
 /// cannot start fails with its cause named.
 pub fn recognizers(settings: &OcrSettings) -> Result<Recognizers, String> {
+    #[cfg(target_os = "macos")]
+    if settings.language == "zh" && settings.engine != EngineChoice::Tesseract {
+        let reader = vision::Vision::bundled().ok_or("未找到 macOS 中文识别组件，请使用完整的应用程序包。")?;
+        return Ok(Recognizers { primary: Arc::new(reader), secondary: None });
+    }
     // The Tesseract probe (a `--list-langs` process) runs before any static mutex is taken, so
     // recognition on other threads is never blocked behind someone's discovery. A job that
     // names its engines never starts it: only Tesseract and Automatic read anything from it,

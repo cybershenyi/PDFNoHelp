@@ -69,10 +69,10 @@ impl Default for OcrDraft {
             pages: OcrPages::All,
             from: 1,
             to: 1,
-            language: "en".into(),
+            language: if cfg!(target_os = "macos") { "zh" } else { "en" }.into(),
             dpi: 300,
             text_pages: false,
-            engine: EngineChoice::default(),
+            engine: if cfg!(target_os = "macos") { EngineChoice::Auto } else { EngineChoice::default() },
             strategy: MergeStrategy::default(),
             auto_rotate: false,
             deskew: false,
@@ -354,7 +354,9 @@ fn recognize_dialog(fields: &mut DialogFields, count: usize, current: usize) -> 
     let reason = engine_unavailable_text(engine);
 
     let languages = LANGUAGES.iter().map(|(code, name)| ((*code).to_string(), tl!(*name).into())).collect();
+    let vision = cfg!(target_os = "macos") && fields.text("language") == Some("zh");
     let engine_names = |choice: EngineChoice| match choice {
+        EngineChoice::Ocrs if vision => "Apple Vision",
         EngineChoice::Auto => tl!("Automatic"),
         EngineChoice::Ocrs => tl!("Built-in"),
         EngineChoice::Tesseract => tl!("Tesseract"),
@@ -364,7 +366,10 @@ fn recognize_dialog(fields: &mut DialogFields, count: usize, current: usize) -> 
         tl!("Engine"),
         ParamKind::choice(ENGINES.iter().map(|&c| (c.name().to_string(), engine_names(c).into())).collect(), None),
     )
-    .option_description(EngineChoice::Auto.name(), tl!("Both engines, combined as the Strategy says"));
+    .option_description(
+        EngineChoice::Auto.name(),
+        if vision { tl!("Chinese (Simplified) and English") } else { tl!("Both engines, combined as the Strategy says") },
+    );
     for choice in ENGINES {
         if let Some(why) = engine_unavailable_text(choice) {
             engine_row = engine_row.disabled_option(choice.name(), why);

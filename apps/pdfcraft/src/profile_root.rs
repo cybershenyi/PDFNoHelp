@@ -5,24 +5,24 @@ use std::path::PathBuf;
 use craft_nightly::AppProfileSpec;
 
 /// The app id of the nightly Flatpak bundle (`packaging/linux/flatpak-bundle.sh`).
-pub const NIGHTLY_FLATPAK_ID: &str = "com.cybershenyi.pdfcraft.beta";
+pub const NIGHTLY_FLATPAK_ID: &str = "com.cybershenyi.pdfsolo.beta";
 
 /// The app id eframe derives stable's storage folder from.
-const STABLE_APP_ID: &str = "com.cybershenyi.pdfcraft";
+const STABLE_APP_ID: &str = "com.cybershenyi.pdfsolo";
 
 /// The subfolder autosave and recovery write inside a nightly profile.
 pub const AUTOSAVE: &str = "autosave";
 
-const STABLE_DIR_NAMES: [&str; 2] = ["pdfcraft-cybershenyi", "PDFCraft-cybershenyi"];
+const STABLE_DIR_NAMES: [&str; 2] = ["pdfsolo", "PDFSolo"];
 const FORBIDDEN_ENV_VARS: [&str; 1] = ["PDFCRAFT_CONFIG_DIR"];
-const PORTABLE_MARKERS: [&str; 3] = ["portable.txt", "PdfCraft.portable", "PdfCraftData"];
+const PORTABLE_MARKERS: [&str; 2] = ["portable.txt", "PDFSolo.portable"];
 const PROFILE_FOLDERS: [&str; 5] = [AUTOSAVE, "logs", "single-instance", "dictionary", "Digital IDs"];
 
 /// Builds PDFCraft's [`AppProfileSpec`] for `craft_nightly` validation.
 pub fn spec() -> AppProfileSpec {
     AppProfileSpec {
-        app_id: "pdfcraft-cybershenyi",
-        display_name: "PDFCraft-cybershenyi",
+        app_id: "pdfsolo",
+        display_name: "PDFSolo",
         stable_dir_names: &STABLE_DIR_NAMES,
         stable_package_id: STABLE_APP_ID,
         nightly_package_id: NIGHTLY_FLATPAK_ID,
@@ -110,10 +110,10 @@ mod tests {
     #[test]
     fn spec_preserves_pdfcraft_isolation_contract() {
         let spec = spec();
-        assert_eq!(spec.app_id, "pdfcraft-cybershenyi");
-        assert_eq!(spec.display_name, "PDFCraft-cybershenyi");
+        assert_eq!(spec.app_id, "pdfsolo");
+        assert_eq!(spec.display_name, "PDFSolo");
         assert_eq!(spec.stable_dir_names, &STABLE_DIR_NAMES);
-        assert_eq!(spec.stable_package_id, "com.cybershenyi.pdfcraft");
+        assert_eq!(spec.stable_package_id, "com.cybershenyi.pdfsolo");
         assert_eq!(spec.nightly_package_id, NIGHTLY_FLATPAK_ID);
         assert_eq!(nightly_flatpak_id(spec.app_id), NIGHTLY_FLATPAK_ID);
         assert_eq!(spec.profile_root_env, None);

@@ -23,6 +23,7 @@ pub(crate) enum PageMenuAction {
     MarqueeZoom,
     Copy,
     Paste(usize, [f64; 2]),
+    PasteOthers(usize),
     /// Paste the copied comments, centred at this point of the page.
     PasteComments(usize, [f64; 2]),
     AddComment(usize, [f64; 2]),
@@ -104,6 +105,7 @@ pub(crate) struct PageMenuCx<'a> {
     pub form: &'a std::sync::Arc<Vec<pdfcraft_engine::FormField>>,
     pub can_copy: bool,
     pub can_paste_image: bool,
+    pub has_layer: bool,
     /// Comments were copied (in this document or another), so Paste has something to place.
     pub can_paste_comments: bool,
     /// The jobs and wake the picture search runs on.
@@ -313,6 +315,7 @@ fn link_rows(ui: &mut egui::Ui, view: &mut DocView, can_modify: bool, page: usiz
 /// The rows of the menu, in the order of decisions: a field, a link, a picked picture, a comment, then the default rows.
 fn rows(ui: &mut egui::Ui, view: &mut DocView, cx: &PageMenuCx<'_>, menu_for: Option<Owner>, pick: &mut PageMenuPick) {
     let can_modify = cx.rights.can_modify;
+    if cx.tool == QuickTool::EditText && can_modify { crate::layer_edit::menu(ui,view,cx.doc); }
     let on_selected_field = match menu_for {
         Some(Owner::PrepareField { field, widget }) => {
             cx.form.get(field).is_some_and(|f| view.session.prepare.selected.as_ref().is_some_and(|(name, w)| *name == f.name && *w == widget))
@@ -387,7 +390,13 @@ fn rows(ui: &mut egui::Ui, view: &mut DocView, cx: &PageMenuCx<'_>, menu_for: Op
         can_paste_comments: cx.rights.allowed && cx.can_paste_comments,
         has_annotations: !cx.info.annotations.is_empty(),
     };
-    show_rows(ui, default_rows(&perms, page, at, picture_under), pick);
+    let mut items = default_rows(&perms, page, at, picture_under);
+    if cx.tool == QuickTool::EditText {
+        let label = if crate::i18n::current().code().starts_with("zh") { "粘贴到所有画板（当前画板除外）" } else { "Paste on all other pages" };
+        items.insert(0, PageMenuRow::Item { label: label.into(), enabled: can_modify && cx.has_layer && cx.info.pages.len() > 1,
+            pick: RowPick::Page(PageMenuAction::PasteOthers(page)), chord_of: None });
+    }
+    show_rows(ui, items, pick);
 }
 
 /// Shows the page menu every pass. The menu opens itself on the opener's context trigger and keeps its own open

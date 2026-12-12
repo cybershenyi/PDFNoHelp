@@ -82,6 +82,7 @@ pub struct Document {
     pub edit_notices: Vec<EditNotice>,
     /// Which parts of pictures with transparency show, for picking them ([`Document::image_shows_at`]).
     pub(crate) alpha: crate::image_alpha::AlphaCache,
+    pub(crate) image_inventory: std::sync::Mutex<(u64, std::collections::VecDeque<(usize, Vec<pdfcraft_edit::PageImage>)>)>,
 }
 
 /// Something the last successful edit did that the user should hear about, never left silent
@@ -329,7 +330,24 @@ impl Document {
 
     /// Edit a PDF: the images `page` draws (0-based).
     pub fn page_images(&self, page: usize) -> Vec<pdfcraft_edit::PageImage> {
-        self.editor.as_ref().and_then(|e| pdfcraft_edit::page_images(&e.cos, page).ok()).unwrap_or_default()
+        // Hit testing, handles and selection query the same page on every pointer move.
+        // Keep only a few inventories and discard them on edit, undo or redo.
+        if let Ok(cache) = self.image_inventory.lock()
+            && cache.0 == self.generation
+            && let Some((_, items)) = cache.1.iter().find(|(p, _)| *p == page)
+        {
+            return items.clone();
+        }
+        let items = self.editor.as_ref().and_then(|e| pdfcraft_edit::page_images(&e.cos, page).ok()).unwrap_or_default();
+        if items.len() <= 2048 && let Ok(mut cache) = self.image_inventory.lock() {
+            if cache.0 != self.generation {
+                cache.1.clear();
+                cache.0 = self.generation;
+            }
+            cache.1.push_front((page, items.clone()));
+            cache.1.truncate(6);
+        }
+        items
     }
 
     /// Mixed editable objects on one page. Source inventories are zero-based and added items

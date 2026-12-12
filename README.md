@@ -1,3 +1,20 @@
+# PDF不求人 · PDFSolo
+
+[下载正式版](https://github.com/cybershenyi/PDFSolo/releases/latest) · [问题反馈](https://github.com/cybershenyi/PDFSolo/issues) · [原项目](https://github.com/storytold/pdfcraft)
+
+面向中文用户的本地 PDF 编辑器，基于 PdfCraft 开发。支持中英文切换、界面缩放、文字与图片编辑、图层锁定和印章预览。正式版与测试版各自保存设置。
+
+- **macOS（Apple Silicon）**　解压后把 PDFSolo.app 拖到“应用程序”。支持系统 Vision 中文识别和图片转 PDF。构建使用本地签名，未经 Apple 公证。
+- **Windows（x64）**　解压整个便携包，在文件夹内启动 PDFSolo.exe。保留旁边的模型和许可文件。Windows 版未签名，中文 OCR 需另配相应识别引擎和语言包。
+- **盖章**　在编辑面板选择“盖章”，导入有权使用的图片。“正片叠底”保留下方文字，“置于顶层”按图片原有透明度覆盖。合入页面的印章仍属于图像，不能替代证书签名。
+- **图层**　在编辑模式下用 ⌘2 锁定，⌘⇧2 解锁，Windows 使用 Ctrl。也可以使用右键菜单。关闭文档后锁定状态清除。
+
+公开版不随包分发本机的商业字体。感谢上游作者和贡献者，项目保留原许可及第三方资源声明。
+
+## 上游项目说明
+
+以下为 PdfCraft 原项目的说明。其下载链接、开发路线和发布渠道均属于上游项目。
+
 <p align="center">
   <a href="https://getartcraft.com/">
     <picture>

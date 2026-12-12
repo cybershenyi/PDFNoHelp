@@ -36,13 +36,13 @@ concurrency:
 jobs:
   # Regenerates contributors/contributors.json for the release commit; every build bundles it.
   credits:
-    if: github.event_name != 'release' && inputs.flatpak-oci-tag == ''
+    if: github.repository == 'storytold/pdfcraft' && (github.event_name != 'release' && inputs.flatpak-oci-tag == '')
     permissions:
       contents: read
       pull-requests: read
     uses: storytold/craft-common-actions/.github/workflows/refresh-contributors.yml@main
   release:
-    if: github.event_name != 'release' && inputs.flatpak-oci-tag == ''
+    if: github.repository == 'storytold/pdfcraft' && (github.event_name != 'release' && inputs.flatpak-oci-tag == '')
     needs: credits
     # Intentionally tracked at @main (not SHA-pinned) so org-wide CI improvements, security fixes, and build optimizations propagate without PR churn across all craftapp repos.
     uses: storytold/craft-common-actions/.github/workflows/release.yml@main
@@ -75,7 +75,7 @@ jobs:
       LINUX_SIGNING_KEY: ${{ secrets.LINUX_SIGNING_KEY }}
       ARTCRAFT_SERVICES_DISPATCH_TOKEN: ${{ secrets.ARTCRAFT_SERVICES_DISPATCH_TOKEN }}
   flatpak-oci:
-    if: github.event_name == 'release' || inputs.flatpak-oci-tag != ''
+    if: github.repository == 'storytold/pdfcraft' && (github.event_name == 'release' || inputs.flatpak-oci-tag != '')
     permissions:
       contents: read
       packages: write

@@ -146,9 +146,10 @@ impl PdfCraftApp {
         let front = self.pane_front(panes::Place::Main);
         let dirty = front.is_some_and(|i| self.has_unsaved_work(i));
         let mark = if dirty { " •" } else { "" };
+        let product = crate::i18n::product_name();
         let titled = |name: Option<String>| {
             name.or_else(|| self.combine_showing().then(|| tl!("Combine files").to_owned()))
-                .map_or_else(|| "PdfCraft".to_owned(), |name| format!("{name}{mark} — PdfCraft"))
+                .map_or_else(|| product.to_owned(), |name| format!("{name}{mark} — {product}"))
         };
         let title = titled(front.and_then(|i| crate::canvas::tab_label(self, i)));
         // The web page's title is what an embedding host reads to tell which file opened, so it
@@ -343,7 +344,7 @@ impl PdfCraftApp {
             animation_effects: craft::theme::MotionChoice::System,
             full_screen_escape_exits: true,
             full_screen_fill: true,
-            language: i18n::AUTO.to_string(),
+            language: i18n::Lang::from_code("zh-hans").map_or(i18n::AUTO, |lang| lang.code()).to_string(),
             ui_scale: None,
             title_bar_choice: Default::default(),
             applied_title_bar: None,
@@ -593,7 +594,11 @@ impl PdfCraftApp {
     /// interface language's direction. The one place the app's `RootEnv` is built.
     pub(crate) fn root_env(&self, ctx: &egui::Context) -> RootEnv {
         static SIZES: std::sync::OnceLock<Arc<craft::theme::AppSizes>> = std::sync::OnceLock::new();
-        let sizes = SIZES.get_or_init(|| {
+        static ZH_SIZES: std::sync::OnceLock<Arc<craft::theme::AppSizes>> = std::sync::OnceLock::new();
+        let lang = i18n::Lang::from_pref(&self.language);
+        let zh = lang.code() == "zh-hans";
+        let cache = if zh { &ZH_SIZES } else { &SIZES };
+        let sizes = cache.get_or_init(|| {
             let mut sizes = craft::theme::AppSizes::default();
             // PdfCraft's shapes and sizes from before the framework port (v0.22.0's `theme.rs`), over the
             // framework's Comfortable set: buttons with 6-point corners rather than pills, windows with 10-point
@@ -610,9 +615,15 @@ impl PdfCraftApp {
             ] {
                 sizes.comfortable.insert(path.into(), craft::theme::SizeValue::Number(value));
             }
+            // Give dense Han glyphs additional room without enlarging the PDF canvas.
+            if zh {
+                for (role, size, height) in [("caption", 12.0, 17.0), ("label", 14.0, 19.0), ("body", 14.0, 20.0)] {
+                    sizes.comfortable.insert(format!("typography.{role}.size"), craft::theme::SizeValue::Number(size));
+                    sizes.comfortable.insert(format!("typography.{role}.line_height"), craft::theme::SizeValue::Number(height));
+                }
+            }
             Arc::new(sizes)
         });
-        let lang = i18n::Lang::from_pref(&self.language);
         let direction = if lang.rtl() { craft_i18n::Direction::Rtl } else { craft_i18n::Direction::Ltr };
         let system = craft::ui::runtime::env::system_text_scale(ctx).unwrap_or(1.0);
         let native = ctx.native_pixels_per_point().unwrap_or(1.0);
@@ -967,7 +978,9 @@ impl PdfCraftApp {
         chrome::shell(self, ui);
         // The keys the app reads itself, once the shell's pass has fired the commands and the tool host has taken
         // its tools' keys; leaving full screen is followed in this same pass.
-        self.shortcuts(&ctx);
+        let isolated = self.views.iter().any(|v|v.session.layers.isolating());
+        crate::layer_edit::frame(self,ui);
+        if !isolated { self.shortcuts(&ctx); }
         self.follow_screen_mode();
         if !self.full_screen_document() && !self.ocr_verify.open {
             // FitWindow and CenterWindow, once the document just opened is laid out.

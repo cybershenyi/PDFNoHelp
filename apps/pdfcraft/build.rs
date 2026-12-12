@@ -55,15 +55,7 @@ fn main() {
             }
         }
     } else {
-        // Fork: major.minor track upstream; the patch segment is our build counter, shown
-        // zero-padded to three digits (0.23.001 for the first build) with the beta label until
-        // the first release to GitHub.
-        let pkg = std::env::var("CARGO_PKG_VERSION").unwrap_or_default();
-        let mut parts = pkg.split('.');
-        let major = parts.next().unwrap_or("0").to_owned();
-        let minor = parts.next().unwrap_or("23").to_owned();
-        let patch: u32 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(1);
-        format!("{major}.{minor}.{patch:03} beta{patch}")
+        std::env::var("CARGO_PKG_VERSION").unwrap()
     };
     println!("cargo:rustc-env=PDFCRAFT_BUILT_VERSION={built_version}");
 
@@ -79,10 +71,10 @@ fn main() {
     let mut res = winresource::WindowsResource::new();
     res.set_icon(build_channel::windows_icon_path(nightly))
         .set_manifest(windows_manifest::WINDOWS_MANIFEST)
-        .set("ProductName", if nightly { "PdfCraft Nightly" } else { "PdfCraft" })
-        .set("FileDescription", if nightly { "PdfCraft Nightly PDF workbench" } else { "PdfCraft PDF workbench" })
+        .set("ProductName", if nightly { "PdfCraft Nightly" } else { "PDFSolo" })
+        .set("FileDescription", if nightly { "PdfCraft Nightly PDF workbench" } else { "PDFSolo PDF workbench" })
         .set("LegalCopyright", "Copyright (c) the PdfCraft contributors. MIT OR Apache-2.0.")
-        .set("OriginalFilename", "pdfcraft.exe")
+        .set("OriginalFilename", "PDFSolo.exe")
         .set("InternalName", "pdfcraft");
     if nightly {
         // The Launcher verifies the PE ProductVersion against the exact feed identity, not FileVersion.
