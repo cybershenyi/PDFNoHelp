@@ -38,6 +38,11 @@ esac
 export MACOSX_DEPLOYMENT_TARGET=11.0
 IDENTITY="${MACOS_SIGN_IDENTITY:--}"
 SHORT_VERSION="${VERSION%%-*}"
+# The name people see on the artifact: upstream major.minor and our build counter as a
+# zero-padded patch segment (0.23.001), matching what the app prints for --version and About.
+BUILD_NUM="${SHORT_VERSION##*.}"
+case "$BUILD_NUM" in '' | *[!0-9]*) BUILD_NUM=1 ;; esac
+DISPLAY_VERSION="$(printf '%s' "$SHORT_VERSION" | cut -d. -f1-2).$(printf '%03d' "$BUILD_NUM")"
 # Our bundle's identity (fork of PdfCraft): display name, executable and icon all carry it so this
 # app and the official PdfCraft install side by side without colliding.
 APP_NAME="PDFCraft-cybershenyi"
@@ -48,8 +53,8 @@ APP="$WORK/$APP_NAME.app"
 # PDFCRAFT_CHANNEL_LABEL= (empty, not unset) names a release artifact.
 CHANNEL_SUFFIX=""
 if [[ -n "${PDFCRAFT_CHANNEL_LABEL-beta1}" ]]; then CHANNEL_SUFFIX="-${PDFCRAFT_CHANNEL_LABEL-beta1}"; fi
-DMG="$DIST/$APP_NAME-$VERSION-macos-$ARCH$CHANNEL_SUFFIX.dmg"
-CLI_ZIP="$DIST/$APP_NAME-cli-$VERSION-macos-$ARCH$CHANNEL_SUFFIX.zip"
+DMG="$DIST/$APP_NAME-$DISPLAY_VERSION-macos-$ARCH$CHANNEL_SUFFIX.dmg"
+CLI_ZIP="$DIST/$APP_NAME-cli-$DISPLAY_VERSION-macos-$ARCH$CHANNEL_SUFFIX.zip"
 
 NOTARIZE=0
 if [[ "$IDENTITY" = "-" ]]; then
