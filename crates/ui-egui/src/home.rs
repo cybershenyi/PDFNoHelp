@@ -175,7 +175,7 @@ pub fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                 ui.hyperlink_to("storytold/pdfcraft", "https://github.com/storytold/pdfcraft");
                 ui.separator();
                 ui.label(if zh { "本项目" } else { "Our project" });
-                ui.hyperlink_to("cybershenyi/PDFSolo", "https://github.com/cybershenyi/PDFSolo");
+                ui.hyperlink_to("cybershenyi/PDFNoHelp", "https://github.com/cybershenyi/PDFNoHelp");
             });
             Stack::new().label(tl!("Recommended tools")).fill_width().surface(SurfaceKind::Raised).pad(Pad::Regular).show(ui, |ui, _| {
                 let _ = Text::new(tl!("Recommended tools").to_string()).role(TypeRole::Heading).show(ui);

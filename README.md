@@ -1,10 +1,10 @@
-<img src="https://raw.githubusercontent.com/cybershenyi/PDFSolo/main/assets/app-icon/pdfsolo/app-256.png" width="96" alt="PDF不求人">
+<img src="https://raw.githubusercontent.com/cybershenyi/PDFNoHelp/main/assets/app-icon/pdfsolo/app-256.png" width="96" alt="PDF不求人">
 
 # PDF不求人 · PDFNoHelp
 
 这是「不求人系列」（NoHelp）里用来改 PDF 的小工具。我在开源项目 [PdfCraft](https://github.com/storytold/pdfcraft) 的基础上，改了几处自己平时用着不太顺手的地方。
 
-[下载 Windows 或 Mac 版](https://github.com/cybershenyi/PDFSolo/releases/latest) · [更新日志](https://github.com/cybershenyi/PDFSolo/blob/main/CHANGELOG.md)
+[下载 Windows 或 Mac 版](https://github.com/cybershenyi/PDFNoHelp/releases/latest) · [更新日志](https://github.com/cybershenyi/PDFNoHelp/blob/main/CHANGELOG.md)
 
 ## 和原版相比，改了什么？
 
@@ -21,4 +21,4 @@
 - **Windows** 下载 x64 压缩包，完整解压后双击 `PDFSolo.exe`。
 - **Mac（M 系列芯片）** 下载 arm64 压缩包，解压后把 `PDFSolo.app` 拖进“应用程序”。
 
-感谢 [PdfCraft 原作者和贡献者](https://github.com/storytold/pdfcraft/graphs/contributors)。[原版说明](https://github.com/storytold/pdfcraft#readme) · [第三方资源与许可](https://github.com/cybershenyi/PDFSolo/blob/main/ATTRIBUTION.md)
+感谢 [PdfCraft 原作者和贡献者](https://github.com/storytold/pdfcraft/graphs/contributors)。[原版说明](https://github.com/storytold/pdfcraft#readme) · [第三方资源与许可](https://github.com/cybershenyi/PDFNoHelp/blob/main/ATTRIBUTION.md)
