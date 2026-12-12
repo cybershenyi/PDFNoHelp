@@ -34,8 +34,8 @@ jobs:
           stage_beta_models "$folder/models"
           copy_docs "$folder"
           sed -e "s/PdfCraft/PDFSolo/g" -e "s/pdfcraft.exe/PDFSolo.exe/g" packaging/windows/portable.txt > "$folder/portable.txt"
-          export CRAFT_I18N_DIR="$(cygpath -m "$CRAFT_I18N_DIR")"
-          export CRAFT_FONTS_DIR="$(cygpath -m "$CRAFT_FONTS_DIR")"
+          CRAFT_I18N_DIR="$(cygpath -m "$CRAFT_I18N_DIR")"
+          CRAFT_FONTS_DIR="$(cygpath -m "$CRAFT_FONTS_DIR")"
           rustc -V
           cargo build --locked --release -p pdfcraft -p pdfcraft-cli
           cp D:/solo/release/pdfcraft.exe "$folder/PDFSolo.exe"
