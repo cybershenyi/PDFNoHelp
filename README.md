@@ -1,3 +1,5 @@
+<img src="https://raw.githubusercontent.com/cybershenyi/PDFSolo/main/assets/app-icon/pdfsolo/app-256.png" width="96" alt="PDF不求人">
+
 # PDF不求人 · PDFNoHelp
 
 这是「不求人系列」（NoHelp）里用来改 PDF 的小工具。我在开源项目 [PdfCraft](https://github.com/storytold/pdfcraft) 的基础上，改了几处自己平时用着不太顺手的地方。

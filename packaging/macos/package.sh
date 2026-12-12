@@ -143,7 +143,7 @@ cp "$WORK/bin/pdfcraft" "$APP/Contents/MacOS/$APP_NAME"
 # The CLI too, beside the app: the ArtCraft Launcher finds `pdfcraft-cli` next to the app's
 # executable and registers `pdfcraft-cli mcp` for agents.
 cp "$WORK/bin/pdfcraft-cli" "$APP/Contents/MacOS/pdfcraft-cli"
-cp "$ROOT/assets/app-icon/pdfcraft.icns" "$APP/Contents/Resources/$APP_NAME.icns"
+cp "$ROOT/assets/app-icon/pdfsolo/app.icns" "$APP/Contents/Resources/$APP_NAME.icns"
 # Required embedded-font notices are independent of optional font inputs.
 cp "$ROOT/NOTICE" "$APP/Contents/Resources/NOTICE"
 # The standard About panel (PdfCraft menu > About PdfCraft) shows Credits.rtf under the version:
