@@ -1,8 +1,8 @@
-# 更新日志
+# PDF不求人 · PDFNoHelp 更新日志
 
 ## 0.23.2 · 首个正式版
 
-在 [PdfCraft](https://github.com/storytold/pdfcraft) 的基础上，主要做了这些改进。
+这是「不求人系列」（NoHelp）的 PDF 工具。在 [PdfCraft](https://github.com/storytold/pdfcraft) 的基础上，主要做了这些改进。
 
 - **中文界面**　优化中文显示和字体搜索，把语言、主题和界面缩放放到右上角。
 - **文字编辑**　粗体和普通文字分开编辑，斜着的文字可以双击转正修改。
