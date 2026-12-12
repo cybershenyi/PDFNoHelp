@@ -62,8 +62,9 @@ mod window_placement;
 mod windows_manifest;
 
 /// Freedesktop app id: the `.desktop` file name and the hicolor icon name.
-const APP_ID: &str = "ai.storyteller.pdfcraft";
-const NIGHTLY_APP_ID: &str = "ai.storyteller.pdfcraft.nightly";
+/// Fork identity: distinct bundle ids keep the fork side by side with the official PdfCraft.
+const APP_ID: &str = "com.cybershenyi.pdfcraft";
+const NIGHTLY_APP_ID: &str = "com.cybershenyi.pdfcraft.beta";
 
 /// The app icon (assets/app-icon/README.md). macOS gets the version on Apple's icon grid, with a
 /// transparent margin; Windows and Linux get the full-bleed tile.
@@ -86,7 +87,7 @@ fn app_id() -> &'static str {
 }
 
 fn app_title() -> &'static str {
-    if is_nightly() { "PdfCraft Nightly" } else { "PdfCraft" }
+    if is_nightly() { "PDFCraft-cybershenyi Beta" } else { "PDFCraft-cybershenyi" }
 }
 
 fn app_icon_png() -> &'static [u8] {
@@ -98,7 +99,7 @@ fn built_version() -> &'static str {
 }
 
 fn nightly_version_line() -> String {
-    format!("PdfCraft {} (nightly-v1)", built_version())
+    format!("PDFCraft-cybershenyi {} (nightly-v1)", built_version())
 }
 
 fn initialize_nightly_process_identity() -> Result<(), String> {
@@ -225,7 +226,7 @@ fn agents_link(ctx: &egui::Context, dir: std::path::PathBuf, launched: Option<Op
         });
         Ok(guard)
     });
-    let version = format!("PdfCraft {}", env!("CARGO_PKG_VERSION"));
+    let version = format!("PDFCraft-cybershenyi {}", built_version());
     let agents = Agents::new(dir.clone(), version, switch, read_prefs(&dir), save, guard_for);
     match launched {
         Some(port) => agents.launched_with_control(port),
@@ -243,28 +244,8 @@ fn portable() -> bool {
 /// folder is left alone when the new one already exists or the move fails. A portable copy leaves
 /// the per-user folders alone.
 fn migrate_legacy_folders() {
-    if is_nightly() || portable() {
-        return;
-    }
-    let mut moves = vec![(eframe::storage_dir("PrintCraft"), eframe::storage_dir("PdfCraft"))];
-    // Recovery lives in the settings folder except on Windows, where it is under %LOCALAPPDATA%.
-    if cfg!(windows) {
-        let local = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()).map(std::path::PathBuf::from);
-        moves.push((local.as_ref().map(|d| d.join("PrintCraft")), local.map(|d| d.join("PdfCraft"))));
-    }
-    for (old, new) in moves {
-        let (Some(old), Some(new)) = (old, new) else { continue };
-        if !old.is_dir() || new.exists() {
-            continue;
-        }
-        if let Some(parent) = new.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        match std::fs::rename(&old, &new) {
-            Ok(()) => log::info!("moved {} to {}", old.display(), new.display()),
-            Err(e) => log::warn!("moving {} to {}: {e}", old.display(), new.display()),
-        }
-    }
+    // Side-by-side fork: do not import or move the official PdfCraft/PrintCraft preference folders;
+    // our settings live in their own folder and stay independent. Nothing to migrate.
 }
 
 /// Some programs start the PDF reader with the path unquoted (`pdfcraft.exe P:\Docs\01 Contract.PDF`),
@@ -337,7 +318,7 @@ fn main() -> eframe::Result {
     }));
     let mut startup = startup::Arguments::parse_for_profile(raw_args.into_iter().map(|a| a.to_string_lossy().into_owned()), is_nightly());
     if startup.version {
-        return print_and_exit(&format!("pdfcraft {}", pdfcraft_engine::build_info::version()));
+        return print_and_exit(&format!("PDFCraft-cybershenyi {}", built_version()));
     }
     if startup.help {
         return print_and_exit(USAGE);
@@ -364,7 +345,7 @@ fn main() -> eframe::Result {
     } else if portable() {
         settings_dir()
     } else {
-        eframe::storage_dir("PdfCraft")
+        eframe::storage_dir("PDFCraft-cybershenyi")
     };
     if let (Some(logger), Some(dir)) = (logger, data_dir) {
         match logger.attach_dir(&dir.join("logs")) {
@@ -1135,10 +1116,10 @@ mod nightly_bootstrap_tests {
     fn stable_defaults_and_nightly_version_line() {
         assert!(!is_nightly());
         assert_eq!(app_id(), APP_ID);
-        assert_eq!(app_title(), "PdfCraft");
+        assert_eq!(app_title(), "PDFCraft-cybershenyi");
         assert_eq!(app_icon_png(), APP_ICON_PNG);
         assert!(!built_version().is_empty());
-        assert_eq!(nightly_version_line(), format!("PdfCraft {} (nightly-v1)", built_version()));
+        assert_eq!(nightly_version_line(), format!("PDFCraft-cybershenyi {} (nightly-v1)", built_version()));
         assert!(initialize_nightly_process_identity().is_ok());
     }
 

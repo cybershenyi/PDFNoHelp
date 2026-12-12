@@ -349,7 +349,18 @@ impl PdfCraftApp {
     pub fn use_files(&mut self, ctx: &egui::Context, purpose: FilePurpose, files: Vec<(String, Vec<u8>)>) {
         match purpose {
             FilePurpose::TextFont { page } => {
-                let Some((_, bytes)) = files.into_iter().next() else { return };
+                let Some((name, bytes)) = files.into_iter().next() else { return };
+                // System CJK fonts ship as collections (.ttc), which the embedder refuses. The
+                // picker lists them for annotation and viewing; selecting one says why it cannot
+                // become the document font instead of failing silently, and the export keeps an
+                // embeddable face.
+                if pdfcraft_fonts::embedding::validate_document_input(&bytes).is_err() {
+                    self.notify_fmt(
+                        "{name} is a system font collection, which cannot be embedded in a PDF. It stays listed for viewing and annotation; export keeps a font that can be embedded.",
+                        &[("name", &name)],
+                    );
+                    return;
+                }
                 let bytes = Arc::new(bytes);
                 if !self.apply_edit(ctx, Edit::RegisterTextFont { page, bytes: bytes.clone() }) {
                     return;

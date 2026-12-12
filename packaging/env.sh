@@ -91,6 +91,13 @@ copy_font_licences() {
 # later ships without changing the packaging.
 stage_models() {
   local dest="$1"
+  # Beta builds may ship without OCR weights (no network to the model manifest, or a smaller
+  # download); the app then hides OCR instead of failing at launch.
+  if [[ -n "${PDFCRAFT_ALLOW_EMPTY_MODELS:-}" ]]; then
+    warn "OCR models skipped (PDFCRAFT_ALLOW_EMPTY_MODELS): $dest stays empty"
+    mkdir -p "$dest"
+    return 0
+  fi
   mkdir -p "$dest"
   dest="$(cd "$dest" && pwd)"
   (cd "$ROOT" && cargo xtask models "$dest")

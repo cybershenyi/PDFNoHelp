@@ -204,8 +204,19 @@ fn stdout_line(line: std::fmt::Arguments<'_>) -> Result<(), CliError> {
     writeln!(stdout, "{line}").and_then(|()| stdout.flush()).map_err(CliError::Stdout)
 }
 
+/// The fork's build identity on top of the upstream version: `major.minor` from the workspace
+/// version, our build counter as the patch segment (`0.23.001`), and the beta channel until the
+/// first release to GitHub. Same rule as the app's `PDFCRAFT_BUILT_VERSION`.
+fn built_version() -> String {
+    let mut parts = pdfcraft_engine::build_info::VERSION.split('.');
+    let major = parts.next().unwrap_or("0");
+    let minor = parts.next().unwrap_or("0");
+    let patch: u32 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(1);
+    format!("{major}.{minor}.{patch:03} beta{patch}")
+}
+
 fn version() -> Result<(), CliError> {
-    stdout_line(format_args!("pdfcraft-cli {}", pdfcraft_engine::build_info::version()))?;
+    stdout_line(format_args!("pdfcraft-cli {}", built_version()))?;
     stdout_line(format_args!("Discord: {}  (help and feedback)", pdfcraft_engine::links::DISCORD))?;
     stdout_line(format_args!("Web:     {}", pdfcraft_engine::links::APP_PAGE))?;
     stdout_line(format_args!("Source:  {}", pdfcraft_engine::links::GITHUB))?;

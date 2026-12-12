@@ -55,7 +55,15 @@ fn main() {
             }
         }
     } else {
-        std::env::var("CARGO_PKG_VERSION").unwrap_or_default()
+        // Fork: major.minor track upstream; the patch segment is our build counter, shown
+        // zero-padded to three digits (0.23.001 for the first build) with the beta label until
+        // the first release to GitHub.
+        let pkg = std::env::var("CARGO_PKG_VERSION").unwrap_or_default();
+        let mut parts = pkg.split('.');
+        let major = parts.next().unwrap_or("0").to_owned();
+        let minor = parts.next().unwrap_or("23").to_owned();
+        let patch: u32 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(1);
+        format!("{major}.{minor}.{patch:03} beta{patch}")
     };
     println!("cargo:rustc-env=PDFCRAFT_BUILT_VERSION={built_version}");
 
