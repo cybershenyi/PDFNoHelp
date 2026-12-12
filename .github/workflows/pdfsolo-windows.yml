@@ -7,7 +7,7 @@ permissions:
   contents: read
 jobs:
   portable:
-    if: github.repository == 'cybershenyi/PDFSolo'
+    if: github.repository == 'cybershenyi/PDFNoHelp'
     runs-on: windows-2025
     timeout-minutes: 100
     env:
