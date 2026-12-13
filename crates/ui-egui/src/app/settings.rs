@@ -273,8 +273,8 @@ pub struct PdfCraftSettings {
 impl Settings for PdfCraftSettings {
     // Fork identity: keep our own settings/preferences folder separate from the official PdfCraft
     // install so the two can run side by side without sharing state.
-    const APP_ID: &'static str = "pdfsolo";
-    const FOLDER_NAME: &'static str = "PDFSolo";
+    const APP_ID: &'static str = if option_env!("PDFNOHELP_BETA").is_some() { "pdfcraft-cybershenyi" } else { "pdfsolo" };
+    const FOLDER_NAME: &'static str = if option_env!("PDFNOHELP_BETA").is_some() { "PDFCraft-cybershenyi" } else { "PDFSolo" };
     const SCHEMA_VERSION: u32 = 1;
     const PORTABLE_MARKERS: &'static [&'static str] = &["portable.txt", "PDFSolo.portable"];
     const PORTABLE_DIR: &'static str = "PDFSoloData";

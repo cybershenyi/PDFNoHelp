@@ -364,6 +364,12 @@ pub(crate) fn fallback_face<'a>(
     chars: &[char],
     has_glyph: impl Fn(&EmbeddedFace, char) -> bool,
 ) -> Option<&'a EmbeddedFace> {
+    let han = chars.iter().any(|c| matches!(*c as u32, 0x3400..=0x9fff | 0x20000..=0x323af));
+    let kana = chars.iter().any(|c| matches!(*c as u32, 0x3040..=0x30ff));
+    if han && !kana && faces.iter().any(|f| f.has_script("Jpan"))
+        && let Some(face) = pdfcraft_fonts::CRAFT_FONTS.iter().find(|f| f.has_script("Hans") && chars.iter().all(|ch| has_glyph(f, *ch))) {
+        return Some(face);
+    }
     faces.iter().copied().find(|face| chars.iter().all(|ch| has_glyph(face, *ch))).or_else(|| faces.first().copied())
 }
 

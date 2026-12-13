@@ -23,7 +23,16 @@ base="https://raw.githubusercontent.com/storytold/craft-fonts/b076417b5880bd4154
 fetch_checked "$fonts/simplified-chinese-manifest.txt" "$base/simplified-chinese-manifest.txt" 5e42723fe7148934bff0ddf28191e59cc41b021cf82c21803a5477031a24b7c1
 fetch_checked "$fonts/lxgw-wenkai-lite/LXGWWenKaiLite-Regular.ttf" "$base/lxgw-wenkai-lite/LXGWWenKaiLite-Regular.ttf" f799a538a3355877e597a0ae04050e897932c9ae7689eb9227c2953c5dd549ea
 fetch_checked "$fonts/lxgw-wenkai-lite/OFL.txt" "$base/lxgw-wenkai-lite/OFL.txt" 0333a85fe077b6849f8e417acc44e8bd879442ceb681e271acf93e2d57fd4e2e
-[[ -e "$fonts/manifest.txt" ]] || echo '# Only the additional Chinese document face is needed.' > "$fonts/manifest.txt"
+fetch_checked "$fonts/manifest.txt" "$base/manifest.txt" e825709cd46ff7abe213c141e981c0c11e098195a134951e95dada85eaea778a
+while IFS='|' read -r family style file scripts license notice hash source; do
+    [[ -n "$family" && "$family" != "#"* && -n "$hash" ]] || continue
+    file="${file// /}"; notice="${notice// /}"; hash="${hash// /}"
+    fetch_checked "$CRAFT_FONTS_DIR/$file" "${base%/fonts}/$file" "$hash"
+    if [[ ! -s "$CRAFT_FONTS_DIR/$notice" ]]; then
+        curl -fsSL --retry 3 --max-time 120 "${base%/fonts}/$notice" -o "$CRAFT_FONTS_DIR/$notice.part"
+        mv "$CRAFT_FONTS_DIR/$notice.part" "$CRAFT_FONTS_DIR/$notice"
+    fi
+done < "$fonts/manifest.txt"
 
 # Keep a verified cache outside the DMG staging tree for repeat builds.
 stage_beta_models() {

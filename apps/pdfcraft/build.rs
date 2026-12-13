@@ -46,6 +46,7 @@ fn main() {
             std::process::exit(1);
         }
     };
+    println!("cargo:rerun-if-env-changed=PDFNOHELP_BETA");
     let built_version = if nightly {
         match std::env::var("PDFCRAFT_VERSION") {
             Ok(version) if build_channel::is_nightly_version(&version) => version,
@@ -55,7 +56,11 @@ fn main() {
             }
         }
     } else {
-        std::env::var("CARGO_PKG_VERSION").unwrap()
+        let version = std::env::var("CARGO_PKG_VERSION").unwrap();
+        match std::env::var("PDFNOHELP_BETA") {
+            Ok(n) => format!("{version}-beta.{n}"),
+            Err(_) => version,
+        }
     };
     println!("cargo:rustc-env=PDFCRAFT_BUILT_VERSION={built_version}");
 
@@ -71,10 +76,10 @@ fn main() {
     let mut res = winresource::WindowsResource::new();
     res.set_icon(build_channel::windows_icon_path(nightly))
         .set_manifest(windows_manifest::WINDOWS_MANIFEST)
-        .set("ProductName", if nightly { "PdfCraft Nightly" } else { "PDFSolo" })
-        .set("FileDescription", if nightly { "PdfCraft Nightly PDF workbench" } else { "PDFSolo PDF workbench" })
+        .set("ProductName", if nightly { "PdfCraft Nightly" } else { "PDF不求人" })
+        .set("FileDescription", if nightly { "PdfCraft Nightly PDF workbench" } else { "PDF不求人" })
         .set("LegalCopyright", "Copyright (c) the PdfCraft contributors. MIT OR Apache-2.0.")
-        .set("OriginalFilename", "PDFSolo.exe")
+        .set("OriginalFilename", "PDF不求人.exe")
         .set("InternalName", "pdfcraft");
     if nightly {
         // The Launcher verifies the PE ProductVersion against the exact feed identity, not FileVersion.

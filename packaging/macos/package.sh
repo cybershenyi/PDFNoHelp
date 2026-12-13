@@ -41,8 +41,14 @@ IDENTITY="${MACOS_SIGN_IDENTITY:--}"
 SHORT_VERSION="${VERSION%%-*}"
 BUILD_NUM="$SHORT_VERSION"
 DISPLAY_VERSION="$SHORT_VERSION"
-APP_NAME="PDFSolo"
+APP_NAME="PDF不求人"
 BUNDLE_ID="com.cybershenyi.pdfsolo"
+if [[ -n "${PDFNOHELP_BETA:-}" ]]; then
+  APP_NAME="PDF不求人 测试版"
+  BUNDLE_ID="com.cybershenyi.pdfcraft"
+  DISPLAY_VERSION="$SHORT_VERSION-beta.$PDFNOHELP_BETA"
+  BUILD_NUM="232$PDFNOHELP_BETA"
+fi
 WORK="$CARGO_TARGET_DIR/macos-package-$DISPLAY_VERSION-$ARCH"
 APP="$WORK/$APP_NAME.app"
 # Until the first release to GitHub every build is a beta and says so in the artifact names;
@@ -156,10 +162,26 @@ stage_beta_models "$APP/Contents/Resources/models"
 sed -e "s/@VERSION@/$SHORT_VERSION/g" -e "s/@SHORT_VERSION@/$DISPLAY_VERSION/g" \
   -e "s/@BETA_BUILD@/$BUILD_NUM/g" -e "s/@BUILD_SHA@/${PDFCRAFT_BUILD_SHA:-unknown}/g" \
   "$HERE/Info.plist.in" >"$APP/Contents/Info.plist"
+if [[ -n "${PDFNOHELP_BETA:-}" ]]; then
+  plist="$APP/Contents/Info.plist"
+  for key in CFBundleExecutable CFBundleIconFile; do plutil -replace "$key" -string "$APP_NAME" "$plist"; done
+  plutil -replace CFBundleIdentifier -string "$BUNDLE_ID" "$plist"
+  plutil -replace CFBundleShortVersionString -string "$SHORT_VERSION" "$plist"
+  plutil -replace PdfCraftVersion -string "$DISPLAY_VERSION" "$plist"
+  for key in CFBundleName CFBundleDisplayName; do plutil -replace "$key" -string "$APP_NAME" "$plist"; done
+  if [[ -d "${PDFNOHELP_FONT_DIR:-}" ]]; then
+    mkdir -p "$APP/Contents/Resources/DocumentFonts"
+    cp "$PDFNOHELP_FONT_DIR"/*.ttf "$APP/Contents/Resources/DocumentFonts/"
+  fi
+fi
+plutil -replace CFBundleDocumentTypes.0.CFBundleTypeIconFile -string "$APP_NAME" "$APP/Contents/Info.plist"
 plutil -lint "$APP/Contents/Info.plist"
 for locale in en zh-Hans zh-Hant; do
-  name="$APP_NAME"
+  name="PDFNoHelp"
   if [[ "$locale" == zh-* ]]; then name="PDF不求人"; fi
+  if [[ -n "${PDFNOHELP_BETA:-}" ]]; then
+    if [[ "$locale" == zh-* ]]; then name="PDF不求人 测试版"; else name="PDFNoHelp Beta"; fi
+  fi
   dir="$APP/Contents/Resources/$locale.lproj"
   mkdir -p "$dir"
   printf 'CFBundleName = "%s";\nCFBundleDisplayName = "%s";\n' "$name" "$name" > "$dir/InfoPlist.strings"

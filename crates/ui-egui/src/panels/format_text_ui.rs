@@ -297,6 +297,22 @@ fn engine_align(align: PanelAlign) -> TextAlign {
     }
 }
 
+// Keep PDF resource IDs and the actual font family independent of the interface language.
+const CJK_FAMILIES: [(&str, &str); 5] = [
+    ("SimSun", "宋体"), ("NSimSun", "新宋体"), ("SimHei", "黑体"), ("FangSong", "仿宋"), ("KaiTi", "楷体"),
+];
+
+fn family_alias(name: &str) -> Option<(&'static str, &'static str)> {
+    let face = name.rsplit('+').next().unwrap_or(name);
+    let key = pdfcraft_fonts::embedding::face_key(face);
+    let key = key.strip_suffix("regular").unwrap_or(&key);
+    CJK_FAMILIES.into_iter().find(|(en, zh)| face == *zh || key.eq_ignore_ascii_case(en))
+}
+
+fn display_family(name: &str) -> String {
+    family_alias(name).map_or(name, |(en, zh)| if crate::i18n::current().code().starts_with("zh") { zh } else { en }).to_owned()
+}
+
 /// The values the panel shows for `target`: the selection's formatting (mixed size, font, bold,
 /// italic and colour show empty), the look and its spacing, and the alignment the selection has.
 /// `fmt` is the open paragraph's [`LineEditor::selection_formatting`]; `sources` its page's fonts.
@@ -315,7 +331,7 @@ pub(crate) fn values(target: &Target, fmt: Option<&SelectionFormatting>, sources
                 .unwrap_or_else(|| look.family.label().to_string()),
         ),
     };
-    character.family = shown_font.clone();
+    character.family = shown_font.as_deref().map(display_family);
     character.size = match fmt {
         Some(fmt) => fmt.size.map(|s| s as f32),
         None => Some(look.size as f32),
@@ -410,7 +426,7 @@ fn font_groups(
             page.push(HostFontRow::action(FontPick::KeepSource.key(), tl!("Keep source fonts").to_string()));
         }
         for (resource, face) in sources.iter().filter(|(r, _)| !r.starts_with("PCApproved")) {
-            page.push(HostFontRow::face(FontPick::Resource(resource.clone()).key(), face.clone(), None));
+            page.push(HostFontRow::face(FontPick::Resource(resource.clone()).key(), display_family(face), None));
         }
         if !page.is_empty() {
             groups.push(page);
@@ -419,10 +435,9 @@ fn font_groups(
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(files) = installed {
         let mut chinese = Vec::new();
-        for (key, label) in [("simsun", "宋体 SimSun"), ("nsimsun", "新宋体 NSimSun"),
-            ("simhei", "黑体 SimHei"), ("fangsong", "仿宋 FangSong"), ("kaiti", "楷体 KaiTi")] {
-            if let Some(font) = files.iter().find(|f| f.embeddable && pdfcraft_fonts::embedding::face_key(&f.family) == key) {
-                chinese.push(HostFontRow::face(FontPick::Builtin(font.family.clone()).key(), label.to_owned(), None));
+        for (en, zh) in CJK_FAMILIES {
+            if let Some(font) = files.iter().find(|f| f.embeddable && family_alias(&f.family) == Some((en, zh))) {
+                chinese.push(HostFontRow::face(FontPick::Builtin(font.family.clone()).key(), display_family(en), None));
             }
         }
         if !chinese.is_empty() { groups.insert(0, chinese); }
@@ -461,7 +476,11 @@ fn pick_installed<'a>(
     family: &str,
     style: Option<&str>,
 ) -> Option<&'a pdfcraft_engine::text_fonts::FontFile> {
-    let of_family = || files.iter().filter(|f| f.family == family);
+    let alias = family_alias(family);
+    let of_family = || files.iter().filter(|f| f.family == family || (alias.is_some() && family_alias(&f.family) == alias));
+    if alias.is_some() && let Some(face) = of_family().find(|f| f.embeddable) {
+        return Some(face);
+    }
     let wanted = style.and_then(|style| of_family().find(|f| face_style(f) == style || f.face == style));
     wanted.or_else(|| of_family().find(|f| f.face == f.family || face_style(f) == "Regular")).or_else(|| of_family().next())
 }
@@ -692,7 +711,10 @@ fn use_chinese_font(app: &mut PdfCraftApp, ctx: &egui::Context, page: usize) {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn use_installed(app: &mut PdfCraftApp, ctx: &egui::Context, page: usize, family: &str, style: Option<&str>) {
-    let Some(font) = app.installed_document_fonts(false).and_then(|i| pick_installed(&i.files, family, style)).cloned() else { return };
+    let Some(font) = app.installed_document_fonts(false).and_then(|i| pick_installed(&i.files, family, style)).cloned() else {
+        app.notify(if crate::i18n::current().code().starts_with("zh") { "未找到此字体，请载入字体文件或选择其他字体。" } else { "Font unavailable. Load a font file or choose another family." });
+        return;
+    };
     if font.embeddable {
         app.use_paths(ctx, crate::files::FilePurpose::TextFont { page }, &[font.path]);
         return;

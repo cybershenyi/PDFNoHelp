@@ -498,3 +498,109 @@ fn stream_draws_text(cos: &pdfcraft_cos::Document, s: &pdfcraft_cos::Stream, bud
     }
     false
 }
+/// Metadata policy for a standalone exported copy.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ExportMetadata {
+    #[default]
+    Original,
+    Clear,
+    PdfCraft,
+}
+
+fn export_metadata(doc: &pdfcraft_cos::Document) -> Result<(Option<pdfcraft_cos::Dict>, Option<Vec<u8>>), EditError> {
+    let info = doc.trailer().get(b"Info").and_then(|o| doc.dict(o));
+    let catalog = doc.root().and_then(|r| doc.dict(&pdfcraft_cos::Object::Ref(r)));
+    let xmp = match catalog.as_ref().and_then(|d| d.get(b"Metadata")).map(|o| doc.resolve(o)) {
+        Some(o) => match &*o {
+            pdfcraft_cos::Object::Stream(s) => Some(s.decoded_within(32 << 20).map_err(|e| EditError::Write(e.to_string()))?),
+            _ => return Err(EditError::Write("Invalid XMP metadata".into())),
+        },
+        None => None,
+    };
+    Ok((info, xmp))
+}
+
+impl Session {
+    /// Produce a checked copy without rebasing the live editor or stamping ModDate.
+    pub fn export_copy(&self, id: DocId, mode: ExportMetadata, retain_security: bool) -> Result<Arc<Vec<u8>>, EditError> {
+        use pdfcraft_cos::{Document as Cos, Object, PdfString};
+        let doc = self.get(id).ok_or(EditError::NoDocument)?;
+        if doc.is_signed() {
+            if mode != ExportMetadata::Original || !retain_security {
+                return Err(EditError::Signed);
+            }
+            let Some(editor) = &doc.editor else { return Ok(doc.bytes.clone()) };
+            let original = editor.as_opened.as_ref().map_or(&editor.saved, |o| &o.bytes);
+            if !doc.dirty {
+                return Ok(original.clone());
+            }
+            // Never rewrite signed revisions or change encryption for a quick copy.
+            if editor.cos.full_save_required() || editor.cos.encryption_changed() || editor.cos.revisions().is_empty() {
+                return Err(EditError::Write("此修改需要重写签名版本，无法增量导出。".into()));
+            }
+            let bytes = self.save_bytes(id)?;
+            if !bytes.starts_with(original.as_slice()) {
+                return Err(EditError::Signed);
+            }
+            self.check_save(id, &bytes)?;
+            let reopened = Cos::open_with_password(bytes.clone(), editor.keys.reopen.as_deref()).map_err(|e| EditError::Reopen(e.to_string()))?;
+            let signatures = pdfcraft_sign::pdf::list_cached(&reopened, &bytes, &doc.trust, &doc.sig_cache);
+            for sig in doc.signatures.iter().filter(|s| s.signed) {
+                let Some(after) = signatures.iter().find(|s| s.signed && s.signed_len == sig.signed_len && s.field == sig.field) else {
+                    return Err(EditError::Signed);
+                };
+                if sig.certify.is_some() && matches!(after.modification, pdfcraft_sign::Modification::Disallowed(_)) {
+                    return Err(EditError::Write("此修改超出认证签名允许的范围，未导出。".into()));
+                }
+            }
+            return Ok(bytes);
+        }
+        let editor = doc.editor.as_ref().ok_or_else(|| EditError::ReadOnly(doc.read_only_reason.clone().unwrap_or_default()))?;
+        let fail = |e: String| EditError::Write(e);
+        let source = Cos::open_with_password(editor.saved.clone(), editor.saved_keys.reopen.as_deref()).map_err(|e| fail(e.to_string()))?;
+        let mut copy = writable(&editor.cos)?.into_owned();
+        if retain_security && copy.encryption_changed() {
+            return Err(fail("原文件加密设置已改变，请先确认权限。".into()));
+        }
+        if !retain_security && copy.security().is_some() {
+            return Err(fail("加密文件请保留原有安全设置。".into()));
+        }
+        let root = copy.root().ok_or_else(|| fail("Missing PDF catalog".into()))?;
+        match mode {
+            ExportMetadata::Original => {
+                let (info, _) = export_metadata(&source)?;
+                copy.trailer_mut().remove(b"Info");
+                if let Some(dict) = info {
+                    let r = copy.add(dict);
+                    copy.trailer_mut().set(b"Info".to_vec(), Object::Ref(r));
+                }
+            }
+            ExportMetadata::Clear | ExportMetadata::PdfCraft => {
+                copy.trailer_mut().remove(b"Info");
+                copy.update_dict(root, |d| { d.remove(b"Metadata"); }).map_err(|e| fail(e.to_string()))?;
+                if mode == ExportMetadata::PdfCraft {
+                    let mut info = pdfcraft_cos::Dict::new();
+                    for key in [b"Producer".to_vec(), b"Creator".to_vec()] {
+                        info.set(key, Object::String(PdfString::literal(b"PdfCraft".to_vec())));
+                    }
+                    let r = copy.add(info);
+                    copy.trailer_mut().set(b"Info".to_vec(), Object::Ref(r));
+                }
+            }
+        }
+        let opts = SaveOptions { object_streams: false, ..SaveOptions::default() };
+        let bytes = guard(|| write_full(&copy, &opts)).map_err(EditError::Write)?.map_err(|e| fail(e.to_string()))?;
+        let bytes = Arc::new(bytes);
+        self.check_save(id, &bytes)?;
+        let out = Cos::open_with_password(bytes.clone(), editor.saved_keys.reopen.as_deref()).map_err(|e| fail(e.to_string()))?;
+        let security = |d: &Cos| d.trailer().get(b"Encrypt").and_then(|o| d.dict(o));
+        if security(&source) != security(&out) || source.permissions() != out.permissions() {
+            return Err(fail("无法保持原文件加密方式和权限。".into()));
+        }
+        let expected = if mode == ExportMetadata::Original { &source } else { &copy };
+        if export_metadata(expected)? != export_metadata(&out)? {
+            return Err(fail("导出元数据核对失败，未写入文件。".into()));
+        }
+        Ok(bytes)
+    }
+}

@@ -327,6 +327,9 @@ impl PdfCraftApp {
                     }
                 }
                 let message = if matches!(edit, Edit::MoveObjects { .. }) { crate::object_ui::move_error(&e) } else { e.to_string() };
+                let message = if crate::i18n::current().code().starts_with("zh") && message.contains("Japanese fallback font") {
+                    "缺少可显示这段文字的备用字体。请载入宋体或选择其他支持这些字的字体。".to_owned()
+                } else { message };
                 let text = crate::i18n::fmt(tl!("{label} failed: {e}"), &[("label", &crate::i18n::edit_label(&label)), ("e", &message)]);
                 self.last_edit_refusal = Some(text.clone());
                 self.notify(text);

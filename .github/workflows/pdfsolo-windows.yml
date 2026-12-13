@@ -1,4 +1,4 @@
-name: PDFSolo Windows
+name: PDF不求人 Windows
 on:
   push:
     branches: ['pdfsolo/stable-*']
@@ -29,28 +29,29 @@ jobs:
           export CARGO_TARGET_DIR=D:/solo
           source packaging/env.sh
           source packaging/macos/beta-assets.sh
-          folder="PDFSolo"
+          folder="PDF不求人"
           mkdir -p "$folder"
           stage_beta_models "$folder/models"
           copy_docs "$folder"
-          sed -e "s/PdfCraft/PDFSolo/g" -e "s/pdfcraft.exe/PDFSolo.exe/g" packaging/windows/portable.txt > "$folder/portable.txt"
+          cp assets/app-icon/LICENSE-document.txt "$folder/"
+          sed -e "s/PdfCraft/PDF不求人/g" -e "s/pdfcraft.exe/PDF不求人.exe/g" packaging/windows/portable.txt > "$folder/portable.txt"
           CRAFT_I18N_DIR="$(cygpath -m "$CRAFT_I18N_DIR")"
           CRAFT_FONTS_DIR="$(cygpath -m "$CRAFT_FONTS_DIR")"
           rustc -V
           cargo build --locked --release -p pdfcraft -p pdfcraft-cli
-          cp D:/solo/release/pdfcraft.exe "$folder/PDFSolo.exe"
+          cp D:/solo/release/pdfcraft.exe "$folder/PDF不求人.exe"
           cp D:/solo/release/pdfcraft-cli.exe "$folder/"
-          "$folder/PDFSolo.exe" --version | grep -F "PDFSolo $VERSION"
+          "$folder/PDF不求人.exe" --version | grep -F "PDFNoHelp $VERSION"
           "$folder/pdfcraft-cli.exe" --version
           "$folder/pdfcraft-cli.exe" run ocr_status
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
       - name: Archive Windows x64
         run: |
-          7z a -tzip -mx=7 "PDFSolo-$env:VERSION-Windows-x64.zip" PDFSolo
-          7z t "PDFSolo-$env:VERSION-Windows-x64.zip"
+          7z a -tzip -mx=7 "PDFNoHelp-$env:VERSION-Windows-x64.zip" PDF不求人
+          7z t "PDFNoHelp-$env:VERSION-Windows-x64.zip"
       - uses: actions/upload-artifact@v4
         with:
-          name: PDFSolo-Windows-x64
-          path: PDFSolo-*-Windows-x64.zip
+          name: PDFNoHelp-Windows-x64
+          path: PDFNoHelp-*-Windows-x64.zip
           if-no-files-found: error
           compression-level: 0

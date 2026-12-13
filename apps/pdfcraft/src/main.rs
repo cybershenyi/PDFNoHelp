@@ -63,7 +63,7 @@ mod windows_manifest;
 
 /// Freedesktop app id: the `.desktop` file name and the hicolor icon name.
 /// Fork identity: distinct bundle ids keep the fork side by side with the official PdfCraft.
-const APP_ID: &str = "com.cybershenyi.pdfsolo";
+const APP_ID: &str = if option_env!("PDFNOHELP_BETA").is_some() { "com.cybershenyi.pdfcraft" } else { "com.cybershenyi.pdfsolo" };
 const NIGHTLY_APP_ID: &str = "com.cybershenyi.pdfsolo.beta";
 
 /// The app icon (assets/app-icon/README.md). macOS gets the version on Apple's icon grid, with a
@@ -87,7 +87,7 @@ fn app_id() -> &'static str {
 }
 
 fn app_title() -> &'static str {
-    if is_nightly() { "PDFSolo Nightly" } else { "PDFSolo" }
+    if is_nightly() { "PDFSolo Nightly" } else if option_env!("PDFNOHELP_BETA").is_some() { "PDFNoHelp Beta" } else { "PDFNoHelp" }
 }
 
 fn app_icon_png() -> &'static [u8] {
@@ -226,7 +226,7 @@ fn agents_link(ctx: &egui::Context, dir: std::path::PathBuf, launched: Option<Op
         });
         Ok(guard)
     });
-    let version = format!("PDFSolo {}", built_version());
+    let version = format!("{} {}", app_title(), built_version());
     let agents = Agents::new(dir.clone(), version, switch, read_prefs(&dir), save, guard_for);
     match launched {
         Some(port) => agents.launched_with_control(port),
@@ -318,7 +318,7 @@ fn main() -> eframe::Result {
     }));
     let mut startup = startup::Arguments::parse_for_profile(raw_args.into_iter().map(|a| a.to_string_lossy().into_owned()), is_nightly());
     if startup.version {
-        return print_and_exit(&format!("PDFSolo {}", built_version()));
+        return print_and_exit(&format!("{} {}", app_title(), built_version()));
     }
     if startup.help {
         return print_and_exit(USAGE);
@@ -345,7 +345,7 @@ fn main() -> eframe::Result {
     } else if portable() {
         settings_dir()
     } else {
-        eframe::storage_dir("PDFSolo")
+        eframe::storage_dir(if option_env!("PDFNOHELP_BETA").is_some() { "PDFCraft-cybershenyi" } else { "PDFSolo" })
     };
     if let (Some(logger), Some(dir)) = (logger, data_dir) {
         match logger.attach_dir(&dir.join("logs")) {
@@ -1121,7 +1121,7 @@ mod nightly_bootstrap_tests {
     fn stable_defaults_and_nightly_version_line() {
         assert!(!is_nightly());
         assert_eq!(app_id(), APP_ID);
-        assert_eq!(app_title(), "PDFSolo");
+        assert_eq!(app_title(), if option_env!("PDFNOHELP_BETA").is_some() { "PDFNoHelp Beta" } else { "PDFNoHelp" });
         assert_eq!(app_icon_png(), APP_ICON_PNG);
         assert!(!built_version().is_empty());
         assert_eq!(nightly_version_line(), format!("PDFSolo {} (nightly-v1)", built_version()));

@@ -44,18 +44,21 @@ impl ItemSource<usize> for ModeTabs {}
 
 /// Draw the menus, the mode strip and the buttons after it, then the command palette over them.
 pub(super) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+    let exporting = !cfg!(target_arch = "wasm32") && app.active_ids().is_some();
     let hidden = app.hidden_interface();
     let menus = app.native_menu.is_none() && !hidden.menubar;
-    Row::new().show(ui, |ui, _| {
+    let window = ui.ctx().content_rect();
+    let row = Row::new().show(ui, |ui, _| {
         if menus {
             // The mode bar insets its controls by the control pad. Give the menu titles the same inset.
             Row::new().pad(Pad::Control).show(ui, |ui, _| app.menu_bar_ui(ui));
         }
         // Production replaces the search field with its icon when the field cannot keep its minimum width.
-        let compact_search = ui.available_width() < 140.0 + 116.0;
+        let width = ui.available_width().min(window.width());
+        let compact_search = width < if exporting { 930.0 } else { 256.0 };
         // Below room for the current mode, the search icon and the three document buttons, the buttons give way
         // (their commands stay in the menus and on their shortcuts) so the search never lands on the strip.
-        let document_buttons = ui.available_width() >= 200.0;
+        let document_buttons = width >= if exporting { 720.0 } else { 200.0 };
         // A tab shows its tools panel. With the panel closed, no tab is selected, so the
         // framework can select the same workspace again by pointer, keyboard, or accessibility.
         let shown = MODES.iter().position(|(mode, _)| app.left_open() && *mode == app.mode);
@@ -97,6 +100,16 @@ pub(super) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                 }
             });
     });
+    #[cfg(not(target_arch = "wasm32"))]
+    if exporting && !hidden.toolbar {
+        let line = row.output.rect;
+        let right = window.right() - 14.;
+        let room = egui::Rect::from_x_y_ranges(window.left()..=right, line.y_range());
+        let mut actions = ui.new_child(egui::UiBuilder::new().max_rect(room).layout(egui::Layout::right_to_left(egui::Align::Center)));
+        let ready = super::export::ready(ui.ctx());
+        let (open, quick) = super::export::buttons(&mut actions, ready, window.width() < 640.);
+        super::export::show(app, ui.ctx(), open, quick);
+    }
     if app.palette_open {
         let ctx = ui.ctx().clone();
         let entries = palette_entries(app, &ctx);

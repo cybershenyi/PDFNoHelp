@@ -7,7 +7,7 @@ use std::{io, path::Path};
 
 const OPEN_WITH: &str = "com.apple.LaunchServices.OpenWith";
 const QUARANTINE: &str = "com.apple.quarantine";
-const BUNDLE_ID: &str = "com.cybershenyi.pdfsolo";
+const BUNDLE_ID: &str = if option_env!("PDFNOHELP_BETA").is_some() { "com.cybershenyi.pdfcraft" } else { "com.cybershenyi.pdfsolo" };
 const MAX_ATTRIBUTE: usize = 64 * 1024;
 
 /// A bounded snapshot used only to decide whether native association recovery is eligible.

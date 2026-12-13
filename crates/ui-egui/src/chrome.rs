@@ -15,6 +15,8 @@ use crate::{PdfCraftApp, side_panels};
 
 pub(crate) mod doc_tabs;
 mod mode_bar;
+#[cfg(not(target_arch = "wasm32"))]
+mod export;
 pub(crate) mod view_rail;
 
 pub(crate) const HOME_ICON: &str = "home";
