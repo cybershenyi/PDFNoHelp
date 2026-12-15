@@ -9,6 +9,16 @@ impl PdfCraftApp {
     /// command states and host. eframe calls the hook once per frame, before the first pass, so
     /// a second pass of the same frame runs on what this call set and fires nothing twice.
     pub(super) fn prepare_raw_input(&mut self, ctx: &egui::Context, _raw: &mut egui::RawInput) {
+        // macOS accelerates discrete wheel deltas. Normalize each event before
+        // the frame combines them. Preserve plain scrolling and touch gestures.
+        for event in &mut _raw.events {
+            if let egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta, modifiers, .. } = event
+                && (modifiers.command || modifiers.ctrl || modifiers.alt)
+                && delta.y.is_finite() && delta.y != 0.0
+            {
+                delta.y = delta.y.signum();
+            }
+        }
         // The toolkit gives the undecorated window its caption back whenever it changes the window's flags (maximize,
         // restore, ...): take it off again before the frame is laid out.
         #[cfg(target_os = "windows")]

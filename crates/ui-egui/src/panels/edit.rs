@@ -408,12 +408,19 @@ impl PdfCraftApp {
             // restyle left the text as it was, so a Redo can't put undone typing back.
             let now = crate::edit_text_ui::Typed::of(d.text.clone(), d.selection, d.style.aligns.clone());
             d.history.restart(now);
+        } else if let Some(d) = self.views.get_mut(index).and_then(|v| v.session.content.draft.as_mut()) {
+            d.style = committed.clone();
+            d.focus = true;
+            self.text_style = pdfcraft_engine::AddedText { text: String::new(), rect: [0.0; 4], aligns: Vec::new(), ..committed };
         }
     }
 
     /// Apply the open paragraph's formatting as one change; the paragraph stays open.
     pub(crate) fn apply_line_format(&mut self, ctx: &egui::Context, index: usize, mut ed: crate::edit_text_ui::LineEditor) {
         let edit = pdfcraft_engine::Edit::EditTextBlock { page: ed.page, block: ed.block, text: ed.text.clone(), style: ed.style() };
+        // A failed format pick must never become the draft retried by Save.
+        // The previous editor owns the typed text, selection and undo stack.
+        let previous = self.views[index].session.line_editor.clone();
         if self.apply_edit(ctx, edit) {
             ed.applied();
             if let Some(doc) = self.session.get(self.views[index].id)
@@ -424,6 +431,12 @@ impl PdfCraftApp {
                 let now = crate::edit_text_ui::Typed::of(ed.text.clone(), ed.selection, ed.look.aligns.clone());
                 ed.history.restart(now);
             }
+        } else if let Some(mut previous) = previous {
+            previous.focus = true;
+            ed = previous;
+        } else {
+            ed.keep_source_font();
+            ed.focus = true;
         }
         self.views[index].session.line_editor = Some(ed);
     }

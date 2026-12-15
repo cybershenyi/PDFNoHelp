@@ -231,9 +231,6 @@ impl Paragraphs<'_> {
 
     /// `align` picked: for the selected paragraphs, or the whole box (dropping theirs).
     fn choose(&self, look: &mut AddedText, align: TextAlign) {
-        if !self.tidy && self.selected().is_some() {
-            return;
-        }
         match self.selected() {
             Some(which) => {
                 let count = pdfcraft_engine::paragraph_align::count(self.text);
@@ -307,6 +304,13 @@ fn family_alias(name: &str) -> Option<(&'static str, &'static str)> {
     let key = pdfcraft_fonts::embedding::face_key(face);
     let key = key.strip_suffix("regular").unwrap_or(&key);
     CJK_FAMILIES.into_iter().find(|(en, zh)| face == *zh || key.eq_ignore_ascii_case(en))
+}
+
+fn font_key(name: &str) -> String {
+    let name = pdfcraft_engine::strip_subset_tag(name);
+    let key = family_alias(name).map_or(name, |p| p.0);
+    let key: String = key.chars().filter(|c| !c.is_whitespace() && !matches!(c, '-' | '_')).flat_map(char::to_lowercase).collect();
+    key.strip_suffix("regular").unwrap_or(&key).to_owned()
 }
 
 fn display_family(name: &str) -> String {
@@ -403,9 +407,6 @@ pub(crate) fn unsupported(target: &Target) -> Vec<(FormatControl, Label)> {
     if paragraphs.is_none() {
         out.extend([(FormatControl::Superscript, planned()), (FormatControl::Subscript, planned())]);
     }
-    if paragraphs.is_some_and(|p| !p.tidy && p.selected().is_some()) {
-        out.push((FormatControl::Align, planned()));
-    }
     out
 }
 
@@ -420,13 +421,22 @@ fn font_groups(
     installed: Option<&[pdfcraft_engine::text_fonts::FontFile]>,
 ) -> Vec<Vec<HostFontRow>> {
     let mut groups = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     if let Some(sources) = sources {
         let mut page = Vec::new();
         if keep_source {
             page.push(HostFontRow::action(FontPick::KeepSource.key(), tl!("Keep source fonts").to_string()));
         }
         for (resource, face) in sources.iter().filter(|(r, _)| !r.starts_with("PCApproved")) {
-            page.push(HostFontRow::face(FontPick::Resource(resource.clone()).key(), display_family(face), None));
+            let label = display_family(pdfcraft_engine::strip_subset_tag(face));
+            if let Some(alias) = family_alias(face)
+                && installed.is_some_and(|files| files.iter().any(|f| f.embeddable && family_alias(&f.family) == Some(alias)))
+            {
+                continue;
+            }
+            if seen.insert(font_key(&label)) {
+                page.push(HostFontRow::face(FontPick::Resource(resource.clone()).key(), label, None));
+            }
         }
         if !page.is_empty() {
             groups.push(page);
@@ -564,7 +574,17 @@ fn show(
                 catalog
             }),
         };
-        let source = FontPickerSource::new(catalog).host(&groups).current_host(v.font.as_ref().map(FontPick::key));
+        // The representative can be an installed face or another subset on this page.
+        let mut current = v.font.as_ref().map(FontPick::key);
+        if let Some(FontPick::Resource(resource)) = &v.font
+            && let Some((_, face)) = sources.iter().find(|(r, _)| r == resource)
+        {
+            let wanted = font_key(face);
+            if let Some(row) = rows.iter().flatten().find(|row| font_key(row.name.as_str()) == wanted) {
+                current = Some(row.key.clone());
+            }
+        }
+        let source = FontPickerSource::new(catalog).host(&groups).current_host(current);
         // In a narrow sidebar the picker must not reserve the longest family name.
         craft::ui::runtime::env::with_env(
             ui,
@@ -816,7 +836,12 @@ pub(crate) fn apply(ctx: &egui::Context, app: &mut PdfCraftApp, view: usize, tar
     match target {
         Target::Paragraph(mut ed) => {
             if apply_paragraph(ctx, app, &mut ed, &changes) {
-                app.apply_line_format(ctx, view, *ed);
+                if changes.iter().all(|change| matches!(change, FormatTextChange::Paragraph(ParagraphChange::Align(_)))) {
+                    ed.choose_alignment();
+                    app.views[view].session.line_editor = Some(*ed);
+                } else {
+                    app.apply_line_format(ctx, view, *ed);
+                }
             }
         }
         Target::Draft(draft) => {
@@ -1061,10 +1086,10 @@ mod tests {
         at("one\ntwo", None, false).choose(&mut look, TextAlign::Center);
         assert_eq!((look.align, look.aligns.is_empty()), (TextAlign::Center, true), "a caret aligns the whole box");
 
-        // A selection on an untidy paragraph is refused.
+        // Existing text also accepts alignment on just the selected rows.
         let mut look = fresh();
         at("one\ntwo", Some(4..7), false).choose(&mut look, TextAlign::Right);
-        assert_eq!(look, fresh(), "an edited paragraph's selection changes nothing");
+        assert_eq!(look.aligns, vec![None, Some(TextAlign::Right)]);
 
         // A selection on a tidy draft sets only the paragraphs it touches.
         let mut look = fresh();

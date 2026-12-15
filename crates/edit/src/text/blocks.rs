@@ -509,6 +509,8 @@ pub struct BlockStyle {
     pub size: Option<f64>,
     /// Fill colour (RGB 0–1).
     pub color: Option<[f64; 3]>,
+    /// Inline editing anchors alignment to the source row, independently of wrapping width.
+    pub anchor_rows: bool,
     pub align: Option<crate::added::Align>,
     /// Rows (the text's lines between `\n`s) aligned other than the paragraph, by index; `None`
     /// and rows past the end follow `align` ([`crate::paragraph_align`]).

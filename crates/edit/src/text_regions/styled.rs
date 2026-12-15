@@ -36,16 +36,7 @@ struct FontResolver<'a> {
 }
 
 impl FontResolver<'_> {
-    fn encodable_font(&mut self, source: &TextLine, text: &str, requested: Option<&str>) -> Result<Option<String>, EditError> {
-        if let Some(resource) = requested {
-            if !self.metrics.get(resource).is_some_and(|metrics| source_encodes(metrics, text)) {
-                return Err(EditError::Invalid(format!(
-                    "the selected font resource {resource} cannot show U+{:04X}",
-                    text.chars().next().map_or(0, u32::from)
-                )));
-            }
-            return Ok(Some(resource.to_owned()));
-        }
+    fn encodable_font(&mut self, source: &TextLine, text: &str) -> Result<Option<String>, EditError> {
         if self.metrics.get(&source.font).is_some_and(|metrics| source_encodes(metrics, text)) {
             return Ok(Some(source.font.clone()));
         }
@@ -199,22 +190,28 @@ impl CharacterPreparation<'_> {
             if use_thai_outlines {
                 substituted = pdfcraft_fonts::document_thai_font().map(|f| f.family.to_owned());
             }
-            let existing_thai = if !use_thai_outlines {
-                let chosen = match selected_resource {
-                    None => Some(source.clone()),
-                    Some(resource) => resolver.fonts.get(resource.as_bytes()).and_then(|f| resolver.doc.dict(f)).map(|font| {
-                        let mut chosen = source.clone();
-                        chosen.font = resource.to_owned();
-                        chosen.base_font = Metrics::from_dict(resolver.doc, &font).base_font;
-                        chosen
-                    }),
-                };
-                match chosen {
-                    Some(chosen) => legacy_thai_font(resolver.doc, resolver.fonts, &chosen, span, &mut thai.legacy, &mut thai_programs)?,
-                    None => None,
+            // A page resource may be only a subset. Resolve the chosen face once per
+            // span, then use the same full-face lookup as ordinary text edits.
+            let mut chosen = None;
+            if !use_thai_outlines && let Some(resource) = selected_resource {
+                if !resolver.metrics.contains_key(resource)
+                    && let Some(font) = resolver.fonts.get(resource.as_bytes()).and_then(|f| resolver.doc.dict(f))
+                {
+                    resolver.metrics.insert(resource.to_owned(), Metrics::from_dict(resolver.doc, &font));
                 }
-            } else {
+                let m = resolver.metrics.get(resource).ok_or_else(|| EditError::Invalid(
+                    format!("无法读取字体 {resource}，请重新选择字体。")
+                ))?;
+                let mut line = source.clone();
+                line.font = resource.to_owned();
+                line.base_font = m.base_font.clone();
+                chosen = Some(line);
+            }
+            let selected = chosen.as_ref().unwrap_or(source);
+            let existing_thai = if use_thai_outlines {
                 None
+            } else {
+                legacy_thai_font(resolver.doc, resolver.fonts, selected, span, &mut thai.legacy, &mut thai_programs)?
             };
             let outline_name = if use_thai_outlines {
                 // A draft-only name prevents this choice from affecting another style span that
@@ -265,13 +262,16 @@ impl CharacterPreparation<'_> {
                     continue;
                 }
                 let text = ch.to_string();
-                let requested = overrides.get(&index).and_then(|range| range.resource.as_deref()).or(style.resource.as_deref());
                 let name = if let Some(name) = outline_name.as_ref().or(program_name.as_ref()) {
                     name.clone()
                 } else if let Some(name) = &existing_thai {
                     name.clone()
-                } else if let Some(name) = resolver.encodable_font(source, &text, requested)? {
+                } else if let Some(name) = resolver.encodable_font(selected, &text)? {
                     name
+                } else if chosen.is_some() && resolver.metrics.get(&source.font).is_some_and(|m| source_encodes(m, &text)) {
+                    // Only the missing character retains its original face.
+                    substituted = Some(source.base_font.clone());
+                    source.font.clone()
                 } else if needs_type3(&text) {
                     fallback.prepare(source, ch, &text, chars.len())?
                 } else {
@@ -2094,14 +2094,19 @@ pub(crate) fn rewrite_styled_block(
         let asked = row_lines.get(row_index).and_then(|l| style.aligns.get(*l)).copied().flatten().or(style.align);
         let align = asked.unwrap_or(if centered { crate::added::Align::Center } else { crate::added::Align::Left });
         let original_rect = block.rows.get(row_index).and_then(|row| row_rect(row, lines)).unwrap_or(block.rect);
-        let left = if style.width.is_none() && asked.is_none() { original_rect[0] } else { block.rect[0] };
-        let available = if style.width.is_none() && asked.is_none() { original_rect[2] - original_rect[0] } else { width };
+        let local = style.anchor_rows && row_index < block.rows.len();
+        let left = if local || style.width.is_none() && asked.is_none() { original_rect[0] } else { block.rect[0] };
+        let available = if local || style.width.is_none() && asked.is_none() { original_rect[2] - original_rect[0] } else { width };
         let mut x = left
             + match align {
                 crate::added::Align::Center => (available - w) / 2.0,
                 crate::added::Align::Right => available - w,
                 _ => 0.0,
             };
+        let gaps = row.iter().filter(|c| c.0 == ' ').count();
+        let extra = if align == crate::added::Align::Justify && gaps > 0 && row_soft.get(row_index + 1) == Some(&true) {
+            (width - w).max(0.0) / gaps as f64
+        } else { 0.0 };
         let mut pos = 0;
         while pos < row.len() {
             let Some(item) = row.get(pos) else { break };
@@ -2149,6 +2154,10 @@ pub(crate) fn rewrite_styled_block(
                 };
                 segment_width = drawing.draw(&mut block_ops, &mut state)? * state.scale * source.origin.k;
             } else {
+                if extra > 0.0 {
+                    state.word_spacing += extra / (state.scale * source.origin.k).max(1e-6);
+                    segment_width += extra * string.matches(' ').count() as f64;
+                }
                 block_ops.push(Op::new("BT", vec![]));
                 block_ops.extend(state.ops());
                 block_ops.push(Op::new("Tm", tm.iter().map(|v| n(*v)).collect()));

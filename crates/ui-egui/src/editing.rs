@@ -321,18 +321,44 @@ impl PdfCraftApp {
                     if let Edit::EditTextBlock { page, block, .. } = &edit
                         && let Some(mut ed) = view.session.applied_editor.take().filter(|ed| (ed.page, ed.block) == (*page, *block))
                     {
+                        if ed.font_resource.is_some() {
+                            ed.keep_source_font();
+                        }
                         ed.focus = true;
                         view.session.line_editor = Some(ed);
                         view.session.pending_text_open = None;
                     }
                 }
                 let message = if matches!(edit, Edit::MoveObjects { .. }) { crate::object_ui::move_error(&e) } else { e.to_string() };
-                let message = if crate::i18n::current().code().starts_with("zh") && message.contains("Japanese fallback font") {
-                    "缺少可显示这段文字的备用字体。请载入宋体或选择其他支持这些字的字体。".to_owned()
+                let zh = crate::i18n::current().code().starts_with("zh");
+                let font_failure = message.contains("cannot show") || message.contains("no glyph for")
+                    || message.contains("fallback font") || message.contains("无法读取字体");
+                let message = if zh && font_failure {
+                    if let Some(code) = message.split("U+").nth(1)
+                        .and_then(|s| u32::from_str_radix(s.trim_end_matches(|c: char| !c.is_ascii_hexdigit()), 16).ok())
+                        .and_then(char::from_u32)
+                    {
+                        format!("所选字体无法显示「{code}」。已保留输入，请换用其他字体。")
+                    } else if message.contains("无法读取字体") {
+                        message
+                    } else {
+                        "所选字体缺少部分字符。已保留输入，请选择其他字体。".to_owned()
+                    }
                 } else { message };
                 let text = crate::i18n::fmt(tl!("{label} failed: {e}"), &[("label", &crate::i18n::edit_label(&label)), ("e", &message)]);
+                let now = ctx.input(|i| i.time);
+                let duplicate = font_failure && ctx.data_mut(|m| {
+                    let key = egui::Id::unique("pdfnohelp-font-refusal");
+                    let last = m.get_temp::<(String, f64)>(key);
+                    if last.is_some_and(|(msg, at)| msg == text && now - at < 1.5) {
+                        true
+                    } else {
+                        m.insert_temp(key, (text.clone(), now));
+                        false
+                    }
+                });
                 self.last_edit_refusal = Some(text.clone());
-                self.notify(text);
+                if !duplicate { self.notify(text); }
                 Err(e)
             }
         }

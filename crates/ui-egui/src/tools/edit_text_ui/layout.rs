@@ -89,7 +89,26 @@ pub(crate) fn source_faces(cx: &impl FacesCx, doc: &pdfcraft_engine::Document, p
         .map(|p| (pdfcraft_fonts::embedding::face_key(&p.face), p.resource.as_str(), format!("pdf-source-{}-{}", p.resource, p.bytes.len())))
         .collect();
     let mut faces = BTreeMap::new();
+    // Subset PDFs may have no usable Unicode cmap for some digits. Use the
+    // matching full local face for live layout, leaving the PDF resources alone.
+    #[cfg(target_os = "macos")]
+    let song = if programs.iter().any(|p| p.face == "宋体" || p.face.eq_ignore_ascii_case("SimSun")) {
+        let path = std::env::current_exe().ok().and_then(|p| Some(p.parent()?.parent()?.join("Resources/DocumentFonts/宋体simsun.ttf")));
+        match cx.document_face("pdf-preview-simsun", || move || {
+            Some(FaceBytes::new(Arc::from(std::fs::read(path?).ok()?.into_boxed_slice()), 0))
+        }) {
+            FaceState::Ready(face) => Some(face),
+            _ => None,
+        }
+    } else { None };
     for (program, (face, resource, key)) in programs.iter().zip(&keys) {
+        #[cfg(target_os = "macos")]
+        if (face == "宋体" || program.face == "宋体" || program.face.eq_ignore_ascii_case("SimSun"))
+            && let Some(full) = &song
+        {
+            faces.insert(program.resource.clone(), full.clone());
+            continue;
+        }
         let siblings: Vec<String> = keys.iter().filter(|(f, r, _)| f == face && r != resource).map(|(.., k)| k.clone()).collect();
         // The load runs as a job: it takes the face already made, so the program's bytes are copied once, here.
         let state = cx.document_face(key, || {
@@ -114,7 +133,8 @@ pub(super) fn editor_job(
     let mut job = egui::text::LayoutJob::default();
     // An unchanged PDF row already has an authoritative line break. Do not rewrap it
     // because font rounding or a fallback face measures a fraction of a pixel wider.
-    job.wrap.max_width = if text == ed.original && ed.look == ed.look0 && ed.extras == ed.extras0 { f32::INFINITY } else { width };
+    job.wrap.max_width = if (text == ed.original && ed.look == ed.look0 && ed.extras == ed.extras0)
+        || (ed.anchor_rows && !ed.multiline && !text.contains('\n')) { f32::INFINITY } else { width };
     if let Some((block, lines)) = &ed.source {
         let lefts: Vec<_> = block.rows.iter().filter_map(|r| r.first().and_then(|i| lines.get(*i)).map(|l| l.rect[0])).collect();
         let left_span = lefts.iter().copied().fold(f64::NEG_INFINITY, f64::max) - lefts.iter().copied().fold(f64::INFINITY, f64::min);
@@ -134,7 +154,7 @@ pub(super) fn editor_job(
         // An OCR phrase is set in one size, as the engine redraws it: each word's own is a guess
         // from its box. Its words still keep their widths.
         let phrase = block.phrase_size();
-        for (range, index) in block.edited_spans(text) {
+        for (range, index) in ed.draft_spans(block, text) {
             let Some(line) = lines.get(index) else { continue };
             let base = phrase.unwrap_or(line.size);
             let mut look = source_look(&line.base_font, base, line.color, line.bold, line.italic);
@@ -253,13 +273,21 @@ pub(super) fn editor_galley(
         let row = Arc::make_mut(&mut placed.row);
         placed.pos.y = base_y - ascent;
         let free = (width - row.size.x).max(0.0);
-        placed.pos.x = match own {
+        placed.pos.x = if ed.anchor_rows {
+            let left = (source_rect[0] - block.rect[0]) as f32 * scale;
+            let delta = (source_rect[2] - source_rect[0]) as f32 * scale - row.size.x;
+            left + match own.unwrap_or(ed.look.align) {
+                pdfcraft_engine::TextAlign::Center => delta * 0.5,
+                pdfcraft_engine::TextAlign::Right => delta,
+                _ => 0.0,
+            }
+        } else { match own {
             Some(pdfcraft_engine::TextAlign::Center) => free / 2.0,
             Some(pdfcraft_engine::TextAlign::Right) => free,
             Some(pdfcraft_engine::TextAlign::Left | pdfcraft_engine::TextAlign::Justify) => 0.0,
             None if centered => (width - row.size.x) / 2.0,
             None => (source_rect[0] - block.rect[0]) as f32 * scale,
-        };
+        }};
         for glyph in &mut row.glyphs {
             let dy = ascent - glyph.pos.y;
             glyph.pos.y = ascent;

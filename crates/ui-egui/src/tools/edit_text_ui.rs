@@ -92,9 +92,57 @@ pub(crate) fn toggle_script(text: &mut String, selection: &mut Option<TextSelect
     true
 }
 
+// The exact operation knows which run was selected, even for repeated characters
+// where matching the original and final strings cannot recover the selection.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct DraftRuns {
+    spans: Vec<(Range<usize>, usize)>,
+    // Keep the typing face after deleting the entire selection, even at end of line.
+    pending: Option<(usize, usize)>,
+}
+
+impl DraftRuns {
+    fn replace(&mut self, before: &str, cut: Range<usize>, insert: &str) {
+        let at = cut.start;
+        let source_at = |byte| self.spans.iter().find(|(r, _)| r.contains(&byte)).map(|(_, i)| *i);
+        let right = source_at(at);
+        let left = at.checked_sub(1).and_then(source_at);
+        let pending = self.pending.filter(|(pos, _)| *pos == at).map(|(_, i)| i);
+        let source = if !cut.is_empty() {
+            right.or(left)
+        } else if before[at..].starts_with(|c: char| c.is_ascii_digit()) && insert.starts_with(|c: char| c.is_ascii_digit()) {
+            pending.or(right).or(left)
+        } else {
+            pending.or(left).or(right)
+        };
+        let Some(source) = source else { return };
+        let mut result: Vec<(Range<usize>, usize)> = Vec::new();
+        let mut end = 0;
+        let mut append = |len: usize, index| {
+            if len == 0 { return }
+            if let Some((r, _)) = result.last_mut().filter(|(_, i)| *i == index) {
+                r.end += len;
+            } else {
+                result.push((end..end + len, index));
+            }
+            end += len;
+        };
+        for (r, i) in &self.spans {
+            append(r.end.min(at).saturating_sub(r.start), *i);
+        }
+        append(insert.len(), source);
+        for (r, i) in &self.spans {
+            append(r.end.saturating_sub(r.start.max(cut.end)), *i);
+        }
+        self.spans = result;
+        self.pending = Some((at + insert.len(), source));
+    }
+}
+
 /// What a paragraph box's text, selection and rows' alignments were at one point of its typing.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Typed {
+    runs: DraftRuns,
     /// The paragraph's text.
     pub text: String,
     /// The selection, in chars of `text`.
@@ -106,7 +154,7 @@ pub(crate) struct Typed {
 impl Typed {
     /// `text` with `selection` and the rows' `aligns`: the one way a box builds its value.
     pub(crate) fn of(text: String, selection: Option<TextSelection>, aligns: Vec<Option<pdfcraft_engine::TextAlign>>) -> Self {
-        Typed { text, selection, aligns }
+        Typed { text, selection, aligns, runs: DraftRuns::default() }
     }
 }
 
@@ -194,6 +242,9 @@ impl TypingHistory {
     /// brings back its alignment; a new text follows the edit.
     pub(crate) fn step(&mut self, now: &mut Typed, step: Step) -> bool {
         let last = self.current.clone();
+        if last.text == now.text {
+            now.runs = last.runs.clone();
+        }
         self.end_run(&last);
         let before = now.clone();
         if !self.history.step(now, step) {
@@ -207,7 +258,6 @@ impl TypingHistory {
 
     /// An alignment was picked: the alignments of the texts the box showed are stale, and a step
     /// follows the edit on the current ones instead, so Undo never takes back the pick.
-    #[cfg(test)]
     pub(crate) fn pick_align(&mut self) {
         self.seen.clear();
     }
@@ -294,6 +344,7 @@ pub struct LineEditor {
     /// (Calibri reads as Helvetica) can be the one picked, so comparing `look` with `look0` alone
     /// would miss the choice.
     family_chosen: bool,
+    anchor_rows: bool,
     size_chosen: bool,
     /// Underline, line spacing (× size; 0 = the paragraph's own), paragraph spacing (pt),
     /// character spacing (pt) and horizontal scale (%), and what they were.
@@ -308,6 +359,7 @@ pub struct LineEditor {
 impl PartialEq for LineEditor {
     fn eq(&self, other: &Self) -> bool {
         self.selection == other.selection
+            && self.anchor_rows == other.anchor_rows
             && self.font_resource == other.font_resource
             && self.page == other.page
             && self.block == other.block
@@ -378,6 +430,15 @@ impl LineEditor {
         self.family_chosen = true;
     }
 
+    /// Choosing an anchor alone leaves the PDF untouched. Use it on the next rewrite.
+    pub(crate) fn choose_alignment(&mut self) {
+        self.anchor_rows = true;
+        self.look0.align = self.look.align;
+        self.look0.aligns = self.look.aligns.clone();
+        self.history.pick_align();
+        self.focus = true;
+    }
+
     pub(crate) fn has_changes(&self) -> bool {
         self.changes_with(&self.text)
     }
@@ -402,10 +463,24 @@ impl LineEditor {
         Typed::of(self.text.clone(), self.selection, self.look.aligns.clone())
     }
 
+    fn draft_spans(&self, block: &pdfcraft_engine::TextBlock, text: &str) -> Vec<(Range<usize>, usize)> {
+        let current = &self.history.current;
+        if current.text == text && !current.runs.spans.is_empty() {
+            current.runs.spans.clone()
+        } else {
+            block.edited_spans(text)
+        }
+    }
+
     /// The formatting the panel changed.
     pub fn style(&self) -> pdfcraft_engine::BlockStyle {
         let (l, o) = (&self.look, &self.look0);
         let mut style = pdfcraft_engine::BlockStyle {
+            sources: if self.text != self.original && self.text == self.history.current.text {
+                self.history.current.runs.spans.clone()
+            } else {
+                Vec::new()
+            },
             resource: self.font_resource.clone(),
             family: (l.family != o.family || self.family_chosen || l.bold != o.bold || l.italic != o.italic).then_some((l.family, l.bold, l.italic)),
             size: (self.size_chosen || l.size != o.size).then_some(l.size),
@@ -424,6 +499,10 @@ impl LineEditor {
         // Rows aligned on their own, sent with every rewrite of the paragraph while it is open
         // (a colour or size change too): nothing in the page records them, so a rewrite without
         // them would undo them. Alone, they are sent only when they changed.
+        if self.anchor_rows && (self.text != self.original || style != pdfcraft_engine::BlockStyle::default()) {
+            style.anchor_rows = true;
+            style.align = Some(l.align);
+        }
         if l.aligns != o.aligns || self.text != self.original || style != pdfcraft_engine::BlockStyle::default() {
             style.aligns = l.aligns.clone();
         }
@@ -505,7 +584,7 @@ impl LineEditor {
             return self.current_formatting(sources);
         };
 
-        let spans = block.edited_spans(&self.text);
+        let spans = self.draft_spans(block, &self.text);
         let matching_lines: Vec<&pdfcraft_engine::TextLine> = match self.selection.filter(|s| !s.is_empty()) {
             Some(selection) => {
                 let range = selected_bytes(&self.text, &selection);
@@ -874,6 +953,7 @@ fn open_editor(session: &mut PageSession, doc: &pdfcraft_engine::Document, page:
         look: look.clone(),
         look0: look,
         family_chosen: false,
+        anchor_rows: false,
         size_chosen: false,
         extras: Extras::default(),
         extras0: Extras::default(),
@@ -1173,6 +1253,18 @@ impl TextEditorHost for ParagraphHost<'_> {
     fn replace(&mut self, range: Range<usize>, text: &str, kind: EditKind) -> Option<usize> {
         let before = self.ed.text.clone();
         let bytes = byte_of(&before, range.start)..byte_of(&before, range.end);
+        let mut runs = DraftRuns::default();
+        if let Some((block, _)) = &self.ed.source
+            && block.spans.len() > 1
+        {
+            if self.ed.history.current.text == before {
+                runs = self.ed.history.current.runs.clone();
+            }
+            if runs.spans.is_empty() && !before.is_empty() {
+                runs.spans = block.edited_spans(&before);
+            }
+            runs.replace(&before, bytes.clone(), text);
+        }
         self.ed.text.replace_range(bytes, text);
         let caret = range.start + text.chars().count();
         // Rows aligned on their own keep their alignment; the caret, at the edit's end, says which of
@@ -1182,7 +1274,8 @@ impl TextEditorHost for ParagraphHost<'_> {
             look.aligns = pdfcraft_engine::paragraph_align::remap_at(&before, &self.ed.text, &look.aligns, Some(caret_byte));
         }
         self.ed.selection = Some(TextSelection::caret_at(caret));
-        let now = self.ed.typed();
+        let mut now = self.ed.typed();
+        now.runs = runs;
         self.ed.history.record(kind, now);
         self.galley = None;
         Some(text.chars().count())
@@ -1538,6 +1631,19 @@ mod tests {
     }
 
     /// An app with one text document open, and an editor on its first paragraph.
+    #[test]
+    fn mixed_selection_keeps_its_run() {
+        let mut runs = DraftRuns { spans: vec![(0..2, 39), (2..8, 40)], pending: None };
+        runs.replace("¥125.77", 2..3, "");
+        assert_eq!(runs.spans, [(0..2, 39), (2..7, 40)]);
+        runs.replace("¥25.77", 2..7, "");
+        runs.replace("¥", 2..2, "3");
+        runs.replace("¥3", 3..3, "8");
+        assert_eq!(runs.spans, [(0..2, 39), (2..4, 40)]);
+        runs.replace("¥38", 2..4, "测试");
+        assert_eq!(runs.spans, [(0..2, 39), (2..8, 40)]);
+    }
+
     fn preview_app() -> (crate::PdfCraftApp, LineEditor) {
         let mut app = crate::PdfCraftApp::for_unit_tests();
         let bytes = app.session.create_from_text("Preview", "Preview text").unwrap();
@@ -1562,6 +1668,7 @@ mod tests {
             look: look_of(&block),
             look0: look_of(&block),
             family_chosen: false,
+            anchor_rows: false,
             size_chosen: false,
             extras: Extras::default(),
             extras0: Extras::default(),
@@ -1819,6 +1926,7 @@ mod tests {
             multiline: false,
             size: 12.0,
             family_chosen: false,
+            anchor_rows: false,
             size_chosen: false,
             focus: true,
             look: pdfcraft_engine::AddedText::default(),

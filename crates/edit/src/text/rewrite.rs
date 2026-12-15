@@ -1055,7 +1055,7 @@ pub(crate) fn rewrite_block_from(
     let b = blocks.get(block).cloned().ok_or_else(|| EditError::Invalid(format!("page {} has no paragraph {}", page + 1, block + 1)))?;
     // Existing PDF paragraphs do not yet persist selected-row alignment intent. Refuse
     // that operation before writing anything; whole-paragraph `align` remains supported.
-    if style.aligns.iter().any(Option::is_some) {
+    if !style.anchor_rows && style.aligns.iter().any(Option::is_some) {
         return Err(EditError::Invalid(
             "selected-row alignment of existing paragraphs is not supported until it can be preserved across editing sessions".into(),
         ));
@@ -1063,7 +1063,7 @@ pub(crate) fn rewrite_block_from(
     // An alignment for a one-row paragraph is laid out across the column it sits in, as a
     // paragraph of that width moved to its left edge.
     let framed;
-    let style = match alignment_frame(&lines, &blocks, &b, style, text.unwrap_or(&b.editor_text)) {
+    let style = match alignment_frame(&lines, &blocks, &b, style, text.unwrap_or(&b.editor_text)).filter(|_| !style.anchor_rows) {
         Some([left, right]) => {
             framed = BlockStyle { width: Some(right - left), offset: Some([left - b.rect[0], 0.0]), ..style.clone() };
             &framed
@@ -1089,10 +1089,10 @@ pub(crate) fn rewrite_block_from(
     let mut res = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
     let mut fonts_res = res.get(b"Font").map(|f| doc.resolve(f)).and_then(|f| f.as_dict().cloned()).unwrap_or_default();
     let dispatch = choose_rewrite_path(doc, &fonts_res, &b, &members, first, text, style)?;
-    if dispatch.use_styled_path && style.align == Some(crate::added::Align::Justify) {
+    if !style.anchor_rows && dispatch.use_styled_path && style.align == Some(crate::added::Align::Justify) {
         return Err(EditError::Invalid("justification of mixed-style existing paragraphs is not supported".into()));
     }
-    if dispatch.use_styled_path {
+    if dispatch.use_styled_path || (style.anchor_rows && dispatch.upright && style.family.is_none() && !members.iter().any(|l| l.visual_order) && !text.unwrap_or(&b.text).chars().any(crate::bidi::is_hebrew)) {
         return rewrite_styled_block(doc, page, &b, &lines, text, style, max_glyphs);
     }
     let upright = dispatch.upright;

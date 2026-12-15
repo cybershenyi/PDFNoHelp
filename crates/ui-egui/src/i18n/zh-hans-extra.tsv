@@ -299,3 +299,11 @@
 	Open folder	打开文件夹
 	Fit page	适合页面
 	Fit width	适合宽度
+paragraph.left	Left align text	左对齐
+	Left align text	左对齐
+paragraph.center	Center text	居中对齐
+	Center text	居中对齐
+paragraph.right	Right align text	右对齐
+	Right align text	右对齐
+paragraph.justifyLeft	Justify last left	两端对齐（末行左对齐）
+	Justify last left	两端对齐（末行左对齐）
