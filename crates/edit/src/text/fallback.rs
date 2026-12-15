@@ -506,7 +506,7 @@ pub(super) fn add_type3_font(doc: &mut Document, fonts_res: &mut Dict, face: &Em
         let glyph_name = format!("g{:02X}", glyph.code);
         let mut pd = Dict::new();
         pd.set(b"Length".to_vec(), glyph.path.len() as i64);
-        let proc_ref = doc.add(Object::Stream(Stream::from_raw(pd, glyph.path)));
+        let proc_ref = doc.add(Object::Stream(Stream::flate(pd, &glyph.path)));
         charprocs.set(glyph_name.as_bytes().to_vec(), Object::Ref(proc_ref));
         differences.push(Object::name(&glyph_name));
         widths.push(Object::Real((glyph.width * 1000.0).round()));
@@ -607,7 +607,7 @@ pub(crate) fn type3_font_dict(doc: &mut Document, glyphs: &[(char, Vec<u8>, f64)
         let glyph_name = format!("g{code:02X}");
         let mut pd = Dict::new();
         pd.set(b"Length".to_vec(), path.len() as i64);
-        let proc_ref = doc.add(Object::Stream(Stream::from_raw(pd, path.clone())));
+        let proc_ref = doc.add(Object::Stream(Stream::flate(pd, path)));
         charprocs.set(glyph_name.as_bytes().to_vec(), Object::Ref(proc_ref));
         differences.push(Object::name(&glyph_name));
         widths.push(Object::Real((width * 1000.0).round()));

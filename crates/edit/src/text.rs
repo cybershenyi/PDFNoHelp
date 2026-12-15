@@ -402,3 +402,34 @@ mod tests {
         assert!(!is_type3_fallback(&other));
     }
 }
+
+// Some readers never consult the named CMap after finding a partial ToUnicode.
+// Extend that table locally on the edited page; other pages may share the font.
+pub(crate) fn complete_gb_map(doc: &mut Document, fonts: &mut Dict, key: &str, text: &str) -> bool {
+    use std::fmt::Write as _;
+    let Some(mut font) = fonts.get(key.as_bytes()).and_then(|f| doc.dict(f)) else { return false };
+    if !matches!(font.name(b"Encoding"), Some(b"UniGB-UCS2-H" | b"UniGB-UTF16-H")) { return false }
+    let Some(obj) = font.get(b"ToUnicode").map(|o| doc.resolve(o)) else { return false };
+    let Object::Stream(stream) = obj.as_ref() else { return false };
+    let metrics = Metrics::from_dict(doc, &font);
+    let codes: std::collections::BTreeSet<_> = text.chars().filter_map(|c| metrics.inferred_gb_code(c)).collect();
+    if codes.is_empty() { return false }
+    let Ok(mut data) = stream.decoded_within(4 << 20) else { return false };
+    let Some(pos) = data.windows(7).rposition(|w| w == b"endcmap") else { return false };
+    let mut extra = String::from("\n");
+    for chunk in codes.into_iter().collect::<Vec<_>>().chunks(100) {
+        let _ = writeln!(extra, "{} beginbfchar", chunk.len());
+        for code in chunk {
+            let _ = writeln!(extra, "<{code:04X}> <{code:04X}>");
+        }
+        extra.push_str("endbfchar\n");
+    }
+    data.splice(pos..pos, extra.bytes());
+    let mut dict = stream.dict.clone();
+    dict.remove(b"Length");
+    let map = doc.add(Object::Stream(Stream::flate(dict, &data)));
+    font.set(b"ToUnicode".to_vec(), Object::Ref(map));
+    let id = doc.add(Object::Dict(font));
+    fonts.set(key.as_bytes().to_vec(), Object::Ref(id));
+    true
+}

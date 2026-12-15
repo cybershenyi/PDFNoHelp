@@ -1,7 +1,7 @@
 //! Export a copy without changing the source tab's save path or dirty state.
 use crate::PdfCraftApp;
 use craft::host::{PickRequest, WriteIntent};
-use pdfcraft_engine::{DocId, ExportMetadata as Mode};
+use pdfcraft_engine::{DocId, ExportFonts as Fonts, ExportMetadata as Mode};
 use std::path::PathBuf;
 
 fn tr(zh: &'static str, en: &'static str) -> &'static str {
@@ -11,18 +11,27 @@ fn tr(zh: &'static str, en: &'static str) -> &'static str {
 struct Config {
     dir: PathBuf,
     mode: Mode,
+    fonts: Fonts,
 }
 fn path() -> Option<PathBuf> {
     crate::settings::resolution().dir.as_ref().map(|d| d.join("export.json"))
 }
 impl Config {
     fn read() -> Option<Self> {
-        let (dir, key): (PathBuf, String) = serde_json::from_slice(&std::fs::read(path()?).ok()?).ok()?;
+        let data = std::fs::read(path()?).ok()?;
+        let (dir, key, font): (PathBuf, String, String) = serde_json::from_slice(&data)
+            .or_else(|_| serde_json::from_slice::<(PathBuf, String)>(&data).map(|(dir, key)| (dir, key, String::new())))
+            .ok()?;
         if !dir.is_absolute() {
             return None;
         }
         Some(Self {
             dir,
+            fonts: match font.as_str() {
+                "strict" => Fonts::NoNew,
+                "glyphs" => Fonts::GlyphsOnly,
+                _ => Fonts::Preserve,
+            },
             mode: match key.as_str() {
                 "clear" => Mode::Clear,
                 "craft" => Mode::PdfCraft,
@@ -39,6 +48,11 @@ impl Config {
                 Mode::Original => "source",
                 Mode::Clear => "clear",
                 Mode::PdfCraft => "craft",
+            },
+            match self.fonts {
+                Fonts::Preserve => "preserve",
+                Fonts::GlyphsOnly => "glyphs",
+                Fonts::NoNew => "strict",
             },
         ))
         .ok()?;
@@ -113,11 +127,24 @@ pub(super) fn show(app: &mut PdfCraftApp, ctx: &egui::Context, open: bool, quick
             app.notify(tr("请先完成导出设置", "Configure Export first"));
         }
     }
+    let dialog = |name: &'static str, theme: craft::theme::ModeChoice| {
+        use craft::theme::ModeChoice;
+        let style = ctx.global_style();
+        let visuals = match theme {
+            ModeChoice::System => style.visuals.clone(),
+            ModeChoice::Dark => egui::Visuals::dark(),
+            ModeChoice::Light => egui::Visuals::light(),
+        };
+        let frame = egui::Frame::popup(&style).fill(visuals.window_fill()).stroke(visuals.window_stroke());
+        (egui::Modal::new(egui::Id::unique(name)).frame(frame), visuals)
+    };
     let signed = app.session.get(id).is_some_and(|d| d.is_signed());
     let mut confirmed = false;
     if let Some((owner, cfg, fast)) = state.confirm.take().filter(|(owner, _, _)| *owner == id) {
         let mut cancel = ctx.input(|i| i.key_pressed(egui::Key::Escape));
-        egui::Modal::new(egui::Id::unique("export-signed-copy")).show(ctx, |ui| {
+        let (modal, visuals) = dialog("export-signed-copy", app.theme_preference);
+        modal.show(ctx, |ui| {
+            *ui.visuals_mut() = visuals;
             ui.set_max_width(380.);
             ui.heading(tr("导出已修改的签名文件？", "Export a modified signed file?"));
             ui.label(tr(
@@ -139,33 +166,51 @@ pub(super) fn show(app: &mut PdfCraftApp, ctx: &egui::Context, open: bool, quick
         let mut cancel = ctx.input(|i| i.key_pressed(egui::Key::Escape));
         let mut choose = false;
         let mut ok = false;
-        egui::Modal::new(egui::Id::unique("export-dialog")).show(ctx, |ui| {
+        let (modal, visuals) = dialog("export-dialog", app.theme_preference);
+        modal.show(ctx, |ui| {
+            *ui.visuals_mut() = visuals;
             ui.set_width((ctx.content_rect().width() - 64.).clamp(200., 410.));
             ui.heading(tr("导出 PDF", "Export PDF"));
             ui.add_space(8.);
-            ui.label(tr("保存位置", "Destination"));
-            ui.horizontal_wrapped(|ui| {
-                if ui.button(tr("选择文件夹…", "Choose folder…")).clicked() {
-                    choose = true
+            egui::ScrollArea::vertical().max_height((ctx.content_rect().height() - 140.).max(110.)).show(ui, |ui| {
+                ui.label(tr("保存位置", "Destination"));
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button(tr("选择文件夹…", "Choose folder…")).clicked() {
+                        choose = true
+                    }
+                    ui.label(c.dir.to_string_lossy().as_ref());
+                });
+                ui.separator();
+                ui.label(tr("字体嵌入方式", "Font embedding"));
+                ui.radio_value(&mut c.fonts, Fonts::Preserve, tr("保持原文件方式（推荐）", "Preserve original (recommended)"));
+                ui.radio_value(&mut c.fonts, Fonts::GlyphsOnly, tr("仅补必要字形", "Only add required glyphs"));
+                ui.radio_value(&mut c.fonts, Fonts::NoNew, tr("不新增嵌入字体", "No new embedded fonts"));
+                ui.small(match c.fonts {
+                    Fonts::Preserve => tr("优先沿用原字体，缺字时自动补充。", "Reuse the source font and fill missing characters as needed."),
+                    Fonts::GlyphsOnly => {
+                        tr("只补缺少的字形。需要新增整套字体时停止导出。", "Add missing glyphs only. Stop if a new font file is required.")
+                    }
+                    Fonts::NoNew => {
+                        tr("保留已有字体。需要新增字体或字形时停止导出。", "Keep existing fonts. Stop if new fonts or glyphs are required.")
+                    }
+                });
+                ui.separator();
+                ui.label(tr("文档信息", "Document metadata"));
+                if signed {
+                    c.mode = Mode::Original;
+                    ui.small(tr("签名文件仅支持保留原文件信息。", "Signed files keep original metadata."));
                 }
-                ui.label(c.dir.to_string_lossy().as_ref());
+                ui.radio_value(&mut c.mode, Mode::Original, tr("保留原文件信息", "Preserve source metadata"));
+                ui.add_enabled_ui(!signed, |ui| {
+                    ui.radio_value(&mut c.mode, Mode::Clear, tr("清除文档信息和 XMP", "Remove document info and XMP"));
+                    ui.radio_value(&mut c.mode, Mode::PdfCraft, tr("使用 PdfCraft 生成软件信息", "Use PdfCraft as producer"));
+                });
+                ui.add_space(6.);
+                ui.small(tr(
+                    "加密方式和权限随原文件保留。快速导出始终保留原文件信息，同名文件自动编号。",
+                    "Original security is retained. Quick export keeps source metadata and numbers duplicate names.",
+                ));
             });
-            ui.separator();
-            ui.label(tr("文档信息", "Document metadata"));
-            if signed {
-                c.mode = Mode::Original;
-                ui.small(tr("签名文件仅支持保留原文件信息。", "Signed files keep original metadata."));
-            }
-            ui.radio_value(&mut c.mode, Mode::Original, tr("保留原文件信息", "Preserve source metadata"));
-            ui.add_enabled_ui(!signed, |ui| {
-                ui.radio_value(&mut c.mode, Mode::Clear, tr("清除文档信息和 XMP", "Remove document info and XMP"));
-                ui.radio_value(&mut c.mode, Mode::PdfCraft, tr("使用 PdfCraft 生成软件信息", "Use PdfCraft as producer"));
-            });
-            ui.add_space(6.);
-            ui.small(tr(
-                "加密方式和权限随原文件保留。快速导出始终保留原文件信息，同名文件自动编号。",
-                "Original security is retained. Quick export keeps source metadata and numbers duplicate names.",
-            ));
             ui.separator();
             ui.horizontal(|ui| {
                 ok = ui.add_enabled(c.dir.is_absolute(), egui::Button::new(tr("确认导出", "Export copy"))).clicked();
@@ -292,7 +337,7 @@ fn export(app: &mut PdfCraftApp, ctx: &egui::Context, id: DocId, cfg: &Config, f
         .map(|i| cfg.dir.join(if i == 1 { format!("{base}.pdf") } else { format!("{base}-{i}.pdf") }))
         .find(|p| !p.exists() && !p.is_symlink())
         .ok_or("Too many files")?;
-    let bytes = app.session.export_copy(id, if fast { Mode::Original } else { cfg.mode }, true).map_err(|e| e.to_string())?;
+    let bytes = app.session.export_with_fonts(id, if fast { Mode::Original } else { cfg.mode }, true, cfg.fonts).map_err(|e| e.to_string())?;
     let taken = app.host.files().write(&path, &bytes, WriteIntent::SaveAs).map_err(|e| e.to_string())?;
     if !taken {
         app.mark_written_from(id, &path);

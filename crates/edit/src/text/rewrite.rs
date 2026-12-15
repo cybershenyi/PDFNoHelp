@@ -227,13 +227,14 @@ pub(crate) fn replace_line_with_limit(doc: &mut Document, page: usize, line: usi
         (insert, keep)
     });
     let contents = rewritten_contents(doc, &streams, new_data)?;
+    let mapped = super::complete_gb_map(doc, &mut fonts_res, &target.font, &text);
     let page_ref = p.obj;
-    if substituted.is_some() {
+    if mapped || substituted.is_some() {
         res.set(b"Font".to_vec(), Object::Dict(fonts_res));
     }
     doc.update_dict(page_ref, |d| {
         d.set(b"Contents".to_vec(), contents);
-        if substituted.is_some() {
+        if mapped || substituted.is_some() {
             d.set(b"Resources".to_vec(), Object::Dict(res));
         }
     })?;
@@ -1268,7 +1269,7 @@ pub(crate) fn rewrite_block_from(
         (insert, keep)
     });
     let contents = rewritten_contents(doc, &streams, new_data)?;
-    let new_font = !reuse;
+    let new_font = super::complete_gb_map(doc, &mut fonts_res, &font_name, &flat) || !reuse;
     if new_font {
         res.set(b"Font".to_vec(), Object::Dict(fonts_res));
     }

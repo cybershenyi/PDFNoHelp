@@ -7,7 +7,7 @@ default-members = ["crates/*", "apps/pdfcraft", "apps/pdfcraft-cli", "xtask"]
 [workspace.package]
 # Fork of storytold/pdfcraft (upstream 0.23). Major.minor tracks upstream; the patch segment is
 # our own build counter (first build = 1, shown as 0.23.001), incrementing 0.01 per build.
-version = "0.23.4"
+version = "0.23.5"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 rust-version = "1.95"

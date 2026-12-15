@@ -2219,6 +2219,12 @@ pub(crate) fn rewrite_styled_block(
     };
     let data = splice_with_marker(&pieces, &ops, marker, at, block_ops, &drop, left_behind);
     let contents = rewritten_contents(doc, &streams, data)?;
+    let mut seen = std::collections::HashSet::new();
+    for line in block.lines.iter().filter_map(|&i| lines.get(i)) {
+        if seen.insert(&line.font) {
+            crate::text::complete_gb_map(doc, &mut fonts, &line.font, draft);
+        }
+    }
     res.set(b"Font".to_vec(), Object::Dict(fonts));
     doc.update_dict(p.obj, |d| {
         d.set(b"Contents".to_vec(), contents);

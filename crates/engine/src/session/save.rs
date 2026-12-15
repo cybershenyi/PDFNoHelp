@@ -507,6 +507,66 @@ pub enum ExportMetadata {
     PdfCraft,
 }
 
+/// Font policy applies to new resources only. Never strip existing programs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ExportFonts {
+    #[default]
+    Preserve,
+    GlyphsOnly,
+    NoNew,
+}
+
+// Compare actual reachable font streams, including Type 3 character procedures.
+// An ordinary page image or attachment is not a font. Walk direct dictionaries
+// too; the COS reachable set walks indirect references without recursion here.
+fn font_streams(doc: &pdfcraft_cos::Document, glyphs: bool) -> Result<std::collections::HashSet<pdfcraft_cos::ObjRef>, EditError> {
+    use pdfcraft_cos::{Object, reachable_objects};
+    let mut ids = std::collections::HashSet::new();
+    let numbers = reachable_objects(doc).map_err(|e| EditError::Write(e.to_string()))?;
+    for (_, obj) in doc.scan_objects_subset(numbers.into_iter().collect()) {
+        let obj = obj.map_err(|e| EditError::Write(e.to_string()))?;
+        let mut stack = vec![obj.as_ref()];
+        while let Some(o) = stack.pop() {
+            let dict = match o {
+                Object::Dict(d) => d,
+                Object::Stream(s) => &s.dict,
+                Object::Array(a) => { stack.extend(a.iter()); continue; }
+                _ => continue,
+            };
+            for (key, val) in dict.iter() {
+                if matches!(key.as_slice(), b"FontFile" | b"FontFile2" | b"FontFile3") {
+                    if let Object::Ref(id) = val { ids.insert(*id); }
+                } else if glyphs && key.as_slice() == b"CharProcs" {
+                    let procs = doc.dict(val).ok_or_else(|| EditError::Write("无法检查字形数据".into()))?;
+                    for (_, proc) in procs.iter() {
+                        if let Object::Ref(id) = proc { ids.insert(*id); }
+                    }
+                }
+                if matches!(val, Object::Dict(_) | Object::Array(_)) { stack.push(val); }
+            }
+        }
+    }
+    Ok(ids)
+}
+
+fn check_fonts(source: &pdfcraft_cos::Document, edited: &pdfcraft_cos::Document, policy: ExportFonts) -> Result<(), EditError> {
+    if policy == ExportFonts::Preserve { return Ok(()) }
+    let strict = policy == ExportFonts::NoNew;
+    let after = font_streams(edited, strict)?;
+    if after.is_empty() { return Ok(()) }
+    let before = font_streams(source, strict)?;
+    for id in after {
+        if !before.contains(&id) || source.get(id) != edited.get(id) {
+            return Err(EditError::Write(if strict {
+                "新文字需要额外字形，未导出。请在「导出」中选择「仅补必要字形」或「保持原文件方式」。"
+            } else {
+                "当前编辑需要嵌入字体文件，无法仅补字形。请改用「保持原文件方式」或换回原字体。"
+            }.into()));
+        }
+    }
+    Ok(())
+}
+
 fn export_metadata(doc: &pdfcraft_cos::Document) -> Result<(Option<pdfcraft_cos::Dict>, Option<Vec<u8>>), EditError> {
     let info = doc.trailer().get(b"Info").and_then(|o| doc.dict(o));
     let catalog = doc.root().and_then(|r| doc.dict(&pdfcraft_cos::Object::Ref(r)));
@@ -523,6 +583,10 @@ fn export_metadata(doc: &pdfcraft_cos::Document) -> Result<(Option<pdfcraft_cos:
 impl Session {
     /// Produce a checked copy without rebasing the live editor or stamping ModDate.
     pub fn export_copy(&self, id: DocId, mode: ExportMetadata, retain_security: bool) -> Result<Arc<Vec<u8>>, EditError> {
+        self.export_with_fonts(id, mode, retain_security, ExportFonts::Preserve)
+    }
+
+    pub fn export_with_fonts(&self, id: DocId, mode: ExportMetadata, retain_security: bool, fonts: ExportFonts) -> Result<Arc<Vec<u8>>, EditError> {
         use pdfcraft_cos::{Document as Cos, Object, PdfString};
         let doc = self.get(id).ok_or(EditError::NoDocument)?;
         if doc.is_signed() {
@@ -544,6 +608,10 @@ impl Session {
             }
             self.check_save(id, &bytes)?;
             let reopened = Cos::open_with_password(bytes.clone(), editor.keys.reopen.as_deref()).map_err(|e| EditError::Reopen(e.to_string()))?;
+            if fonts != ExportFonts::Preserve {
+                let base = Cos::open_with_password(original.clone(), editor.saved_keys.reopen.as_deref()).map_err(|e| EditError::Reopen(e.to_string()))?;
+                check_fonts(&base, &reopened, fonts)?;
+            }
             let signatures = pdfcraft_sign::pdf::list_cached(&reopened, &bytes, &doc.trust, &doc.sig_cache);
             for sig in doc.signatures.iter().filter(|s| s.signed) {
                 let Some(after) = signatures.iter().find(|s| s.signed && s.signed_len == sig.signed_len && s.field == sig.field) else {
@@ -597,6 +665,7 @@ impl Session {
         if security(&source) != security(&out) || source.permissions() != out.permissions() {
             return Err(fail("无法保持原文件加密方式和权限。".into()));
         }
+        check_fonts(&source, &copy, fonts)?;
         let expected = if mode == ExportMetadata::Original { &source } else { &copy };
         if export_metadata(expected)? != export_metadata(&out)? {
             return Err(fail("导出元数据核对失败，未写入文件。".into()));

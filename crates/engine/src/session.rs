@@ -24,7 +24,7 @@ mod editing;
 pub(crate) use editing::{BegunEdit, run_checked_edit};
 mod files;
 mod save;
-pub use save::ExportMetadata;
+pub use save::{ExportMetadata, ExportFonts};
 mod view;
 
 #[derive(Default)]

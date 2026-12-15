@@ -36,6 +36,8 @@ pub struct Metrics {
     cid_ranges: Spans<f64>,
     /// Code → CID for embedded non-identity CMaps (`cidrange` / `cidchar`).
     cid_map: Spans<u32>,
+    // Named horizontal Adobe-GB1 encodings on non-embedded fonts only.
+    uni_gb: Option<bool>,
     default: f64,
     /// Composite fonts with an explicit `/DW`: `/W` may leave out the glyphs that have that
     /// width (Chrome and Skia do), so a CID missing from `/W` is not a missing glyph.
@@ -1017,6 +1019,7 @@ impl Metrics {
             cid_widths: HashMap::new(),
             cid_ranges: Spans::default(),
             cid_map: Spans::default(),
+            uni_gb: None,
             default: 500.0,
             explicit_default: false,
             std14: Some(crate::Std14::Helvetica),
@@ -1077,6 +1080,16 @@ impl Metrics {
             Codes::Ranges(r) => r.last().map_or(2, |x| x.0.clamp(1, 4)),
         };
         m.unicode = unicode_map(doc, font, m.composite, &mut reads);
+        if m.composite && !m.subset && !m.glyphless && m.code_len == 2
+            && let Some(Object::Name(name)) = font.get(b"Encoding")
+            && matches!(name.as_slice(), b"UniGB-UCS2-H" | b"UniGB-UTF16-H")
+            && let Some(array) = font.get(b"DescendantFonts").map(|o| doc.resolve(o))
+            && let Some(desc) = dict(doc, array.as_array().and_then(|v| v.first()))
+            && let Some(fd) = dict(doc, desc.get(b"FontDescriptor"))
+            && ![b"FontFile".as_slice(), b"FontFile2", b"FontFile3"].iter().any(|k| fd.contains(k))
+        {
+            m.uni_gb = Some(name == b"UniGB-UTF16-H");
+        }
         if m.std14.is_some() && !m.glyphless {
             embedded_widths(doc, font, &mut m, &mut reads);
         }
@@ -1248,7 +1261,34 @@ impl Metrics {
         out
     }
 
+    /// A code supplied by the named horizontal GB map but absent from ToUnicode.
+    pub fn inferred_gb_code(&self, ch: char) -> Option<u32> {
+        let code = u32::from(ch);
+        if code > 0xffff || self.unicode.text(code).is_some() || self.past_allowance {
+            return None;
+        }
+        self.gb_cid(code)?;
+        Some(code)
+    }
+
+    fn gb_cid(&self, code: u32) -> Option<u32> {
+        use hayro_cmap::{CMap, CMapName, load_embedded};
+        use std::sync::OnceLock;
+        static UCS: OnceLock<Option<CMap>> = OnceLock::new();
+        static UTF: OnceLock<Option<CMap>> = OnceLock::new();
+        let (cache, name) = if self.uni_gb? {
+            (&UTF, CMapName::UniGbUtf16H)
+        } else {
+            (&UCS, CMapName::UniGbUcs2H)
+        };
+        cache.get_or_init(|| CMap::parse(load_embedded(name)?, load_embedded))
+            .as_ref()?.lookup_cid_code(code, 2).filter(|&cid| cid != 0)
+    }
+
     pub(crate) fn cid(&self, code: u32) -> u32 {
+        if self.uni_gb.is_some() {
+            return self.gb_cid(code).unwrap_or(0);
+        }
         if self.cid_map.is_empty() {
             return code;
         }
@@ -1320,7 +1360,10 @@ impl Metrics {
     /// The Unicode text of one code, if known.
     #[inline]
     pub fn text_of(&self, code: u32) -> Option<Cow<'_, str>> {
-        self.unicode.text(code)
+        self.unicode.text(code).or_else(|| {
+            self.gb_cid(code)?;
+            Some(Cow::Owned(char::from_u32(code)?.to_string()))
+        })
     }
 
     /// Whether the font has a glyph for `code` (subset fonts lack the glyphs they don't use).
@@ -1389,6 +1432,11 @@ impl Metrics {
         let wanted: HashSet<char> = text.chars().collect();
         let mut reverse: HashMap<char, u32> = HashMap::new();
         for &ch in &wanted {
+            if self.uni_gb.is_some() && u32::from(ch) <= 0xffff && self.gb_cid(u32::from(ch)).is_some()
+                && self.unicode.text(u32::from(ch)).is_none()
+            {
+                keep(&mut reverse, ch, u32::from(ch));
+            }
             if let Some(&code) = self.explicit_reverse.get(&ch) {
                 keep(&mut reverse, ch, code);
             }

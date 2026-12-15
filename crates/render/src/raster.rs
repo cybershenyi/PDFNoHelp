@@ -132,7 +132,17 @@ impl RenderConfig {
             annotation_overrides: self.annotations.clone(),
             appearance_overrides: self.appearances.clone(),
             font_resolver: Arc::new(move |query| {
-                japanese_fallback(query).or_else(|| system_fonts.then(|| system_fallback(query)).flatten()).or_else(|| standard(query))
+                japanese_fallback(query)
+                    .or_else(|| system_fonts.then(|| system_fallback(query)).flatten())
+                    .or_else(|| {
+                        let FontQuery::Fallback(f) = query else { return None };
+                        if f.character_collection.as_ref()?.family != CidFamily::AdobeGB1 {
+                            return None;
+                        }
+                        let face = pdfcraft_fonts::ui_chinese_fonts().into_iter().next()?;
+                        Some((Arc::new(face.bytes) as FontData, face.index))
+                    })
+                    .or_else(|| standard(query))
             }),
             jbig2_work: self.jbig2_work.unwrap_or(defaults.jbig2_work),
             ..defaults

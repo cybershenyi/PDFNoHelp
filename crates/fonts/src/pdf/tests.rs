@@ -2360,3 +2360,28 @@ fn widths_the_font_declares_are_told_from_fallbacks() {
     assert!(!implied.width_declared(2), "a CID /W leaves out, with no /DW, takes the implied 1000");
     assert!(cid(&mut doc, Some(500)).width_declared(2));
 }
+
+#[test]
+fn unembedded_gb_roundtrip_only_for_supported_horizontal_maps() {
+    let doc = Document::new_empty();
+    let mut font = Dict::new();
+    font.set(b"Subtype".to_vec(), Object::name("Type0"));
+    font.set(b"BaseFont".to_vec(), Object::name("STSong-Light"));
+    let mut desc = Dict::new();
+    desc.set(b"Subtype".to_vec(), Object::name("CIDFontType0"));
+    desc.set(b"FontDescriptor".to_vec(), Object::Dict(Dict::new()));
+    font.set(b"DescendantFonts".to_vec(), Object::Array(vec![Object::Dict(desc)]));
+    for encoding in ["UniGB-UCS2-H", "UniGB-UTF16-H", "Identity-H", "UniGB-UCS2-V"] {
+        font.set(b"Encoding".to_vec(), Object::name(encoding));
+        let m = Metrics::from_dict(&doc, &font);
+        let s = "数字排版 9876";
+        let b = s.encode_utf16().flat_map(u16::to_be_bytes).collect::<Vec<_>>();
+        if encoding.starts_with("UniGB") && encoding.ends_with('H') {
+            assert_eq!(m.decode(&b), s);
+            assert_eq!(m.encode(s), Some(b));
+            assert_eq!(m.encode("𠀋"), None);
+        } else {
+            assert_eq!(m.encode(s), None);
+        }
+    }
+}
