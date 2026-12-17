@@ -69,9 +69,9 @@ pub(crate) fn icon(ui: &Ui, idx: usize, center: egui::Pos2, sz: f32, c: C) {
         ui.painter().image(t.id(), Rect::from_center_size(center, vec2(sz, sz)), uv, c);
     }
 }
-pub(crate) fn brand(ui: &mut Ui) {
+pub(crate) fn brand(ui: &Ui, center: egui::Pos2) {
     if let Some(t) = texture(ui.ctx(), "solo.goose", include_bytes!("../../../../assets/app-icon/pdfsolo/app-256.png")) {
-        let (r, _) = ui.allocate_exact_size(vec2(27., 27.), Sense::hover());
+        let r = Rect::from_center_size(center, vec2(27., 27.));
         ui.painter().image(t.id(), r, Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)), C::WHITE);
     }
 }
@@ -651,7 +651,7 @@ pub(crate) fn document_bar(app: &mut PdfCraftApp, ui: &mut Ui, ready: bool) -> (
         {
             let b = slot(edge, 34.);
             icon(ui, i, b.center(), 16., t.sub.gamma_multiply(0.38));
-            ui.interact(b,ui.id().with(cmd),Sense::hover()).on_hover_text(s);
+            ui.interact(b, ui.scope_id().with(cmd), Sense::hover()).on_hover_text(s);
             continue;
         }
         if button(ui, slot(edge, 34.), i, s, t, 0) {
