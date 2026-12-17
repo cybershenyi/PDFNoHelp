@@ -782,7 +782,7 @@ impl PdfCraftApp {
                     files = text_fonts::discover(&[dir]);
                 }
                 let mut names: std::collections::HashSet<_> = files.iter().map(|f| (f.family.clone(), f.face.clone())).collect();
-                files.extend(text_fonts::discover(&text_fonts::installed_directories()).into_iter()
+                files.extend(text_fonts::discover_installed().into_iter()
                     .filter(|f| names.insert((f.family.clone(), f.face.clone()))));
                 files
             });

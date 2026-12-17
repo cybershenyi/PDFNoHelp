@@ -482,6 +482,10 @@ pub(crate) fn page_area(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                 (Place::Second, Some(index)) => crate::canvas::document_area(app, index, &mut body_ui),
                 (Place::Second, None) => {}
             }
+            #[cfg(not(target_arch="wasm32"))]
+            if place==Place::Main && split.is_none() && front.is_some() {
+                crate::home::desk::floating(app,ui,room);
+            }
             app.panes.drawing = Place::Main;
         });
     let output = views.output;

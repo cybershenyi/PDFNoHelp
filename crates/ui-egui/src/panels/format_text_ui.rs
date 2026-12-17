@@ -23,7 +23,7 @@ use craft::text::ui::character::{
 use craft::theme::Rgba;
 use craft::ui::contract::ShowContainer as _;
 use craft::ui::runtime::env::Label;
-use craft::ui::sections::Section;
+use craft::ui::sections::{HeaderStrength, Section};
 use pdfcraft_engine::text_script::Script;
 use pdfcraft_engine::{AddedText, FontFamily, TextAlign};
 
@@ -508,7 +508,7 @@ pub(crate) fn panel(
 ) {
     let w = ui.available_width().min(ui.clip_rect().right() - ui.cursor().left() - 6.).max(100.);
     ui.set_max_width(w);
-    let shown = Section::fixed(tl!("Format text").to_string()).show(ui, |ui, _| {
+    let shown = Section::fixed(tl!("Format text").to_string()).strength(HeaderStrength::Overline).show(ui, |ui, _| {
         #[cfg(not(target_arch = "wasm32"))]
         let installed = app.installed_document_fonts(false);
         show(

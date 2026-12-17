@@ -190,50 +190,20 @@ pub(crate) fn overlay(app: &PdfCraftApp, ui: &egui::Ui) {
 }
 fn header(ui: &mut egui::Ui, key: Id) -> bool {
     let mut open = ui.ctx().data_mut(|m| m.get_temp::<bool>(key)).unwrap_or(false);
-    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.), Sense::click());
-    let label = tr("盖章", "Stamp");
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
-    if resp.clicked() {
-        open = !open;
-        ui.ctx().data_mut(|m| m.insert_temp(key, open));
+    let t = crate::home::desk::skin(ui.visuals().dark_mode);
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.), Sense::hover());
+    let w = (r.width() - 4.) * 0.5;
+    for (i, (s, ic)) in [(tr("文字", "Text"), 31), (tr("盖章", "Stamp"), 9)].into_iter().enumerate() {
+        let part = Rect::from_min_size(r.min + vec2((w + 4.) * i as f32, 0.), vec2(w, 32.));
+        if crate::home::desk::button(ui, part, ic, s, t, if open == (i == 1) { 1 } else { 3 }) {
+            open = i == 1;
+            ui.ctx().data_mut(|m| m.insert_temp(key, open));
+        }
     }
-    let paint = ui.painter();
-    if resp.hovered() || open {
-        paint.rect_filled(r, 5., Color32::from_rgba_unmultiplied(64, 136, 255, 28));
-    }
-    let color = ui.visuals().text_color();
-    let line = Stroke::new(1.45, color);
-    let c = r.left_center() + vec2(15., 0.);
-    let pt = |x, y| c + vec2(x, y);
-    paint.add(egui::Shape::line(
-        vec![
-            pt(-6., 4.),
-            pt(-6., 2.),
-            pt(-5., 1.),
-            pt(-2., 0.),
-            pt(-2., -2.),
-            pt(-3., -5.),
-            pt(-2., -7.),
-            pt(2., -7.),
-            pt(3., -5.),
-            pt(2., -2.),
-            pt(2., 0.),
-            pt(5., 1.),
-            pt(6., 2.),
-            pt(6., 4.),
-            pt(-6., 4.),
-        ],
-        line,
-    ));
-    paint.line_segment([pt(-6., 7.), pt(6., 7.)], line);
-    paint.text(pt(15., 0.), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(14.), color);
-    let a = r.right_center() - vec2(14., 0.);
-    let dy = if open { -2. } else { 2. };
-    paint.add(egui::Shape::line(vec![a + vec2(-4., -dy), a + vec2(0., dy), a + vec2(4., -dy)], line));
     open
 }
-pub(super) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
-    let Some((i, id)) = app.active_ids() else { return };
+pub(super) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> bool {
+    let Some((i, id)) = app.active_ids() else { return false };
     let key = Id::unique(("solo-stamp", format!("{id:?}")));
     let mut d = ui.ctx().data_mut(|m| m.get_temp::<Draft>(key)).unwrap_or_default();
     let dark = match app.theme_preference {
@@ -241,6 +211,7 @@ pub(super) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         craft::theme::ModeChoice::Light => false,
         _ => ui.visuals().dark_mode,
     };
+    let mut expanded = false;
     let mut pick = false;
     let mut apply = false;
     let mut drop = None;
@@ -250,7 +221,12 @@ pub(super) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         if !header(ui, key.with("header")) {
             return;
         }
-        ui.spacing_mut().item_spacing = vec2(5., 6.);
+        expanded = true;
+        let theme = crate::home::desk::skin(dark);
+        ui.visuals_mut().selection.bg_fill = theme.active;
+        ui.visuals_mut().selection.stroke = Stroke::new(1., theme.blue);
+        ui.visuals_mut().widgets.inactive.weak_bg_fill = theme.soft;
+        ui.spacing_mut().item_spacing = vec2(5., 8.);
         ui.spacing_mut().interact_size.y = 25.;
         ui.spacing_mut().button_padding = vec2(8., 4.);
         let widgets = &mut ui.visuals_mut().widgets;
@@ -280,9 +256,7 @@ pub(super) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         }
         let hover = hit.hovered() || drag::winning(ui.ctx(), hit.id, 0);
         let ink = if dark { Color32::from_rgb(140, 193, 255) } else { Color32::from_rgb(22, 93, 186) };
-        if hover {
-            ui.painter().rect_filled(r, 4., ink.gamma_multiply(0.16));
-        }
+        ui.painter().rect_filled(r, 5., if hover { theme.active } else { theme.soft });
         let b = r.shrink(1.);
         ui.painter().extend(egui::Shape::dashed_line(
             &[b.left_top(), b.right_top(), b.right_bottom(), b.left_bottom(), b.left_top()],
@@ -297,11 +271,13 @@ pub(super) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         pick = hit.clicked();
         let prev = d.clone();
         ui.horizontal(|ui| {
-            if ui.selectable_value(&mut d.square, false, tr("圆章", "Round")).changed() {
-                d.size = 4.2;
-            }
-            if ui.selectable_value(&mut d.square, true, tr("方形人名章", "Square")).changed() {
-                d.size = 2.;
+            let width = (ui.available_width() - 5.) / 2.;
+            for (square, label) in [(false, tr("圆章", "Round")), (true, tr("方形人名章", "Square"))] {
+                if ui.add_sized([width, 30.], egui::Button::new(label).selected(d.square == square).corner_radius(7)).clicked() && d.square != square
+                {
+                    d.square = square;
+                    d.size = if square { 2. } else { 4.2 };
+                }
             }
         });
         ui.horizontal(|ui| {
@@ -324,20 +300,18 @@ pub(super) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                 d.angle = (f64::from(t % 301) - 150.) / 10.;
             }
         });
-        let width = ui.available_width().floor() - 4.;
-        for (value, label) in [(false, tr("置于顶层", "On top")), (true, tr("正片叠底（保留文字）", "Multiply"))] {
-            if ui.add_sized([width, 26.], egui::Button::new(label).selected(d.multiply == value).corner_radius(5)).clicked() {
-                d.multiply = value;
+        ui.separator();
+        ui.label(egui::RichText::new(tr("叠放方式", "Layering")).strong());
+        let w = (ui.available_width() - 6.) / 2.;
+        ui.horizontal(|ui| {
+            for (value, label) in [(false, tr("置于顶层", "On top")), (true, tr("正片叠底", "Multiply"))] {
+                if ui.add_sized([w, 28.], egui::Button::new(label).selected(d.multiply == value).corner_radius(7)).clicked() {
+                    d.multiply = value;
+                }
             }
-        }
-        ui.add_space(1.);
-        for (flag, label) in [(&mut d.all, tr("盖在每一页", "All pages")), (&mut d.fixed, tr("固定在页面内“焊死”", "Merge into page"))]
-        {
-            let text = format!("{}  {label}", if *flag { "✓" } else { "＋" });
-            if ui.add_sized([width, 26.], egui::Button::new(text).selected(*flag).corner_radius(5)).clicked() {
-                *flag = !*flag;
-            }
-        }
+        });
+        ui.checkbox(&mut d.all, tr("盖在每一页", "All pages"));
+        ui.checkbox(&mut d.fixed, tr("固定在页面内“焊死”", "Merge into page"));
         if d.fixed {
             ui.small(tr("合入页面，减少误移动。证书签名请使用“电子签名”。", "Merge as artwork. Use E-Sign for certificates."));
         }
@@ -349,11 +323,16 @@ pub(super) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         let Some(p) = app.session.get(id).and_then(|doc| doc.info.pages.get(current)) else { return };
         let wh = vec2(p.width, p.height);
         if (d.angle, d.size, d.all, d.multiply) != (prev.angle, prev.size, prev.all, prev.multiply) {
+            d.live = true;
             d.place(wh, prev.center(wh));
         }
-        let scale = ui.available_width() / wh.x;
+        ui.separator();
+        ui.label(egui::RichText::new(tr("位置预览", "Preview")).strong());
+        let scale = ((ui.available_width() - 16.).max(1.) / wh.x).min(300. / wh.y);
         ui.small(tr("拖动定位 · 拖动蓝点旋转", "Drag to move · Blue handle to rotate"));
-        let (page, resp) = ui.allocate_exact_size(wh * scale, Sense::click_and_drag());
+        let (preview, resp) = ui.allocate_exact_size(vec2(ui.available_width(), wh.y * scale + 16.), Sense::click_and_drag());
+        ui.painter().rect_filled(preview, 7., theme.soft);
+        let page = Rect::from_center_size(preview.center(), wh * scale);
         let painter = ui.painter().with_clip_rect(ui.clip_rect().intersect(page));
         painter.rect_filled(page, 1., Color32::WHITE);
         if let Some(placed) = view.session.placed.iter().find(|v| v.page == current)
@@ -390,17 +369,25 @@ pub(super) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         d.paint(&painter, center, scale, 0, d.preview(app, ui.ctx(), current, true));
         let knob_pos = center + Vec2::angled(d.angle.to_radians() as f32 - std::f32::consts::FRAC_PI_2) * (radius - 4.).max(2.);
         painter.circle(knob_pos, 4., ink, Stroke::new(1., Color32::WHITE));
-        if resp.dragged() || knob.dragged() {
+        if resp.clicked() || resp.dragged() || knob.dragged() {
+            d.live = true;
             ui.ctx().request_repaint();
         }
-        ui.horizontal_wrapped(|ui| {
-            apply = ui.button(if d.all { tr("确认盖在每一页", "Stamp all pages") } else { tr("确认盖章", "Apply stamp") }).clicked();
-            if ui.button(tr("清除印章图片", "Clear image")).clicked() {
-                d.image = None;
-                d.original = None;
-                d.live = false;
-            }
-        });
+        let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.), Sense::hover());
+        if crate::home::desk::button(ui, Rect::from_min_size(row.min, vec2(36., 36.)), 26, tr("清除印章图片", "Clear image"), theme, 3) {
+            d.image = None;
+            d.original = None;
+            d.live = false;
+        } else {
+            apply = crate::home::desk::button(
+                ui,
+                Rect::from_min_max(row.min + vec2(43., 0.), row.max),
+                33,
+                if d.all { tr("确认盖在每一页", "Stamp all pages") } else { tr("确认盖章", "Apply stamp") },
+                theme,
+                2,
+            );
+        }
         if d.live && !apply {
             ui.ctx().data_mut(|m| m.insert_temp(live_id(), d.clone()));
         }
@@ -420,7 +407,7 @@ pub(super) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         } else {
             app.notify_error("无法读取印章图片".to_string());
         }
-        return;
+        return expanded;
     }
     if pick {
         let saved = d.clone();
@@ -440,7 +427,7 @@ pub(super) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
             let (w, h) = (f64::from(p.width) - side, f64::from(p.height) - side);
             if w < 0. || h < 0. {
                 app.notify_error(format!("印章大于第 {} 页，请减小尺寸", index + 1));
-                return;
+                return expanded;
             }
             let x = w * f64::from(d.anchor.x);
             let y = h * (1. - f64::from(d.anchor.y));
@@ -457,6 +444,7 @@ pub(super) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         }
     }
     ui.ctx().data_mut(|m| m.insert_temp(key, d));
+    expanded
 }
 // Split white out of premultiplied ink. Source-over then gives exactly
 // dst*(1-alpha+src) with no opaque patch around the stamp.

@@ -24,6 +24,8 @@ use pdfcraft_engine::catalog::{self, ToolGroup};
 use crate::{PdfCraftApp, panels::human_size};
 
 pub mod folders_ui;
+#[cfg(not(target_arch="wasm32"))]
+pub(crate) mod desk;
 
 const RECOMMENDED: [&str; 5] = ["organize", "comment", "form", "edit", "protect"];
 

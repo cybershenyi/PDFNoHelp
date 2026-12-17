@@ -10,9 +10,13 @@ struct Photo: Identifiable {
   let url: URL
   var turns = 0
   let thumb: NSImage
+  let bytes: Int64
+  let direct: Bool
   init?(_ url: URL) {
     guard let cg = readImage(url, limit: 640) else { return nil }
     self.url = url
+    bytes = Int64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+    direct = jpegCompatible(url)
     thumb = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
   }
 }
@@ -35,6 +39,7 @@ struct Options {
   var ocr = false
   var watermark = ""
   var filter = 0
+  var compact = false
   var sheet: CGSize {
     let size = [
       CGSize(width: 595.28, height: 841.89), CGSize(width: 419.53, height: 595.28),
@@ -60,8 +65,36 @@ struct ExportError: LocalizedError {
   init(_ s: String) { message = s }
 }
 
+// Keep the JPEG data provider attached until Core Graphics writes the PDF.
+func jpegCompatible(_ url: URL) -> Bool {
+  guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+        CGImageSourceGetType(source) as String? == UTType.jpeg.identifier,
+        let info = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+        (info[kCGImagePropertyOrientation] as? Int ?? 1) == 1,
+        let model = info[kCGImagePropertyColorModel] as? String,
+        [kCGImagePropertyColorModelRGB as String, kCGImagePropertyColorModelGray as String].contains(model)
+  else { return false }
+  return true
+}
+
+func jpeg(_ provider: CGDataProvider?) -> CGImage? {
+  guard let provider else { return nil }
+  return CGImage(jpegDataProviderSource: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+}
+
+func compactImage(_ image: CGImage) -> CGImage? {
+  let data = NSMutableData()
+  guard let out = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil)
+  else { return nil }
+  CGImageDestinationAddImage(out, image, [kCGImageDestinationLossyCompressionQuality: 0.78] as CFDictionary)
+  guard CGImageDestinationFinalize(out) else { return nil }
+  return jpeg(CGDataProvider(data: data))
+}
+
 func renderPhoto(_ item: Photo, options: Options, rect: CGRect, context: CGContext) throws {
-  guard var img = readImage(item.url, limit: 8192) else {
+  let direct = !options.compact && options.filter == 0 && item.direct && jpegCompatible(item.url)
+    ? jpeg(CGDataProvider(url: item.url as CFURL)) : nil
+  guard var img = direct ?? readImage(item.url, limit: options.compact ? 2200 : 8192) else {
     throw ExportError("无法读取 " + item.url.lastPathComponent)
   }
   if options.filter != 0 {
@@ -74,6 +107,7 @@ func renderPhoto(_ item: Photo, options: Options, rect: CGRect, context: CGConte
       ])
     if let result = CIContext().createCGImage(output, from: input.extent) { img = result }
   }
+  if options.compact, let small = compactImage(img) { img = small }
   let swap = item.turns % 2 == 1
   let w = CGFloat(img.width)
   let h = CGFloat(img.height)
@@ -234,9 +268,17 @@ final class Library: ObservableObject {
     } else {
       let p = NSSavePanel()
       p.allowedContentTypes = [.pdf]
-      p.nameFieldStringValue = "图片合并.pdf"
+      p.nameFieldStringValue = "图片合并"
       guard p.runModal() == .OK, let url = p.url else { return }
-      dest = url
+      var normalized = url
+      while normalized.lastPathComponent.lowercased().hasSuffix(".pdf.pdf") {
+        normalized.deletePathExtension()
+      }
+      if normalized != url && FileManager.default.fileExists(atPath: normalized.path) {
+        message = "已存在同名 PDF，请换个名称保存"
+        return
+      }
+      dest = normalized
     }
     let photos = items
     working = true
@@ -386,10 +428,19 @@ struct Studio: View {
         Text("合并为一个 PDF").tag(false)
         Text("逐页导出").tag(true)
       }.pickerStyle(RadioGroupPickerStyle())
-      Picker("文件类型", selection: $options.ocr) {
-        Text("图片型 PDF").tag(false)
-        Text("可搜索 PDF（本机 OCR）").tag(true)
-      }.pickerStyle(RadioGroupPickerStyle())
+      Divider()
+      Picker("图片质量", selection: $options.compact) {
+        Text("原图").tag(false)
+        Text("压缩").tag(true)
+      }.pickerStyle(SegmentedPickerStyle())
+      if options.compact {
+        Text("长边最多 2200 像素，适合发送和分享。").font(.caption).foregroundColor(.secondary)
+      } else if !library.items.isEmpty && options.filter == 0 && !options.ocr && options.watermark.isEmpty && library.items.allSatisfy({ $0.direct }) {
+        Text("预计约 " + ByteCountFormatter.string(fromByteCount: library.items.reduce(Int64(0)) { $0 + $1.bytes } + Int64(4096 + pages * 1024), countStyle: .file) + " · JPG 原图直嵌").font(.caption).foregroundColor(.secondary)
+      } else {
+        Text("兼容的 JPG 原图直接嵌入，避免二次压缩。").font(.caption).foregroundColor(.secondary)
+      }
+      Toggle("识别文字（本机 OCR）", isOn: $options.ocr)
       Spacer()
       Text(library.message).foregroundColor(.secondary).lineLimit(3)
       if let url = library.result {
@@ -461,6 +512,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
   func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 }
 
+#if !IMAGE_EXPORT_TEST
 @main struct ImagesApp: App {
   init() {
     if CommandLine.arguments.contains("--normalize-stamp") {
@@ -482,3 +534,4 @@ final class Delegate: NSObject, NSApplicationDelegate {
     WindowGroup("图片转 PDF · PDF不求人") { Studio() }.commands { CommandGroup(replacing: .newItem) {} }
   }
 }
+#endif

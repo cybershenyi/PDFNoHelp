@@ -47,8 +47,15 @@ pub(super) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let exporting = !cfg!(target_arch = "wasm32") && app.active_ids().is_some();
     let hidden = app.hidden_interface();
     let menus = app.native_menu.is_none() && !hidden.menubar;
+    #[cfg(not(target_arch = "wasm32"))]
+    if app.native_menu.is_some() && exporting && !hidden.toolbar {
+        let (open, quick) = crate::home::desk::document_bar(app, ui, super::export::ready(ui.ctx()));
+        super::export::show(app, ui.ctx(), open, quick);
+        palette(app, ui);
+        return;
+    }
     let window = ui.ctx().content_rect();
-    let row = Row::new().show(ui, |ui, _| {
+    let row = Row::new().fill().show(ui, |ui, _| {
         if menus {
             // The mode bar insets its controls by the control pad. Give the menu titles the same inset.
             Row::new().pad(Pad::Control).show(ui, |ui, _| app.menu_bar_ui(ui));
@@ -110,6 +117,10 @@ pub(super) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         let (open, quick) = super::export::buttons(&mut actions, ready, window.width() < 640.);
         super::export::show(app, ui.ctx(), open, quick);
     }
+    palette(app, ui);
+}
+
+pub(super) fn palette(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     if app.palette_open {
         let ctx = ui.ctx().clone();
         let entries = palette_entries(app, &ctx);

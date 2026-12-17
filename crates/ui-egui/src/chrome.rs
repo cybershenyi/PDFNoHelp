@@ -1,12 +1,14 @@
 //! Window composition: the shell's title bar, mode bar, view rail, dock and page area.
 
-use craft::behavior::IconId;
+use craft::behavior::{Cursor, CursorIcon, CursorPriority, IconId};
 use craft::theme::ModeChoice;
 use craft::ui::buttons::{Button, IconButton};
 use craft::ui::contract::{Bind, Entry, Outcome as _, Props as _, Show as _, ShowContainer as _, Trigger};
 use craft::ui::menu::Menu;
 use craft::ui::popover::DropVeil;
 use craft::ui::runtime::env::WindowKey;
+use craft::ui::runtime::windows::{WindowHit, WindowHost};
+use craft::ui::runtime::{cursor, pointer};
 use craft::ui::shell::{AppShell, Slot, TitleBar};
 use craft::ui::style::Variant;
 
@@ -14,9 +16,9 @@ use crate::panes::Place;
 use crate::{PdfCraftApp, side_panels};
 
 pub(crate) mod doc_tabs;
-mod mode_bar;
 #[cfg(not(target_arch = "wasm32"))]
 mod export;
+mod mode_bar;
 pub(crate) mod view_rail;
 
 pub(crate) const HOME_ICON: &str = "home";
@@ -30,9 +32,10 @@ pub(crate) fn shell(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     // Production's dialogs end with their buttons: no close x in the title row.
     craft::ui::dialog::set_close_button(ui.ctx(), false);
     let hidden = app.hidden_interface();
-    let modes_visible = !hidden.mode_bar(app.native_menu.is_some());
+    let hub = !cfg!(target_arch = "wasm32") && app.active.is_none() && !app.combine_showing();
+    let modes_visible = (!hub || app.native_menu.is_none()) && !hidden.mode_bar(app.native_menu.is_some());
     let window_ui = !hidden.window_ui;
-    let fallback_rail = window_ui && !app.rail_controls_top && side_panels::rail_anchor(app).is_none();
+    let fallback_rail = !hub && window_ui && !app.rail_controls_top && side_panels::rail_anchor(app).is_none();
     // The view controls in a bar above the document (#5240): the bar is its own row, so it never covers the page.
     let controls_bar = window_ui && app.rail_controls_top && app.active_ids().is_some() && !app.full_screen_document();
     let out = AppShell::new(WindowKey::main())
@@ -89,6 +92,14 @@ fn window_body(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(files) = files {
             ui.ctx().data_mut(|m| m.insert_temp(crate::panels::seal::drop_id(), files.clone()));
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if app.active.is_none() && !app.combine_showing() {
+            crate::home::desk::show(app, ui);
+            if app.native_menu.is_some() {
+                mode_bar::palette(app, ui);
+            }
+            return;
         }
         side_panels::dock(app, ui);
         #[cfg(not(target_arch = "wasm32"))]
@@ -147,7 +158,13 @@ fn quick_settings(ui: &mut egui::Ui, zh: bool, theme: ModeChoice, scale: Option<
         (false, true) => "Light",
         (false, false) => "Dark",
     };
-    if Button::new(label).icon(IconId::new(if dark { "sun" } else { "moon" })).variant(Variant::GHOST).tooltip(tl!("Display theme")).show(ui).clicked() {
+    if Button::new(label)
+        .icon(IconId::new(if dark { "sun" } else { "moon" }))
+        .variant(Variant::GHOST)
+        .tooltip(tl!("Display theme"))
+        .show(ui)
+        .clicked()
+    {
         choice = Some(QuickChoice::Theme(if dark { ModeChoice::Light } else { ModeChoice::Dark }));
     }
     let system = craft::ui::runtime::env::system_text_scale(ui.ctx()).unwrap_or(1.0);
@@ -180,7 +197,20 @@ fn title_bar(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         })
         .show(ui, |ui, _| {
             let home = app.active.is_none() && !app.combine_showing();
+            #[cfg(not(target_arch = "wasm32"))]
+            if ui.available_width() > 515. {
+                crate::home::desk::brand(ui);
+                if ui.available_width() > 730. {
+                    ui.label(
+                        egui::RichText::new(if zh { "PDF不求人" } else { "PDFNoHelp" })
+                            .strong()
+                            .color(crate::home::desk::skin(crate::home::desk::dark(app, ui)).ink),
+                    );
+                }
+            }
             if IconButton::new(IconId::new(HOME_ICON)).label(tl!("Home")).selected(home).show(ui).clicked() {
+                #[cfg(not(target_arch = "wasm32"))]
+                crate::home::desk::reset(ui.ctx());
                 app.active = None;
                 app.combine_tab.focused = false;
             }
@@ -198,6 +228,15 @@ fn title_bar(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         }
         app.save_settings();
         ctx.request_repaint();
+    }
+    // The current pin can report the move cursor under controls. Reuse the platform hit regions,
+    // which already exclude controls from the move band and identify the resize edges.
+    if let Some(at) = pointer::with_pass_pointer(&ctx, |pass| pass.hover)
+        && out.response.rect.contains(at)
+        && let Some(regions) = WindowHost::of(&ctx).caption_regions(ctx.viewport_id())
+        && !matches!(regions.hit(at), Some(WindowHit::Move | WindowHit::Resize(_)))
+    {
+        cursor::request(&ctx, Cursor::System(CursorIcon::Default), CursorPriority::Part);
     }
     if out.close_requested {
         app.request_quit(&ctx);
