@@ -198,9 +198,9 @@ fn title_bar(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         .show(ui, |ui, _| {
             let home = app.active.is_none() && !app.combine_showing();
             #[cfg(not(target_arch = "wasm32"))]
-            let brand = (ui.available_width() > 515.).then(|| {
-                let name = (ui.available_width() > 765.).then_some(if zh { "PDF不求人" } else { "PDFNoHelp" });
-                let size = egui::vec2(if name.is_some() { 121. } else { 30. }, 27.);
+            let brand = (ui.available_width() > 409.).then(|| {
+                let name = (ui.available_width() > 520.).then_some(if zh { "PDF不求人" } else { "PDFNoHelp" });
+                let size = egui::vec2(if name.is_some() { 111. } else { 30. }, 27.);
                 (ui.allocate_exact_size(size, egui::Sense::hover()).0, name)
             });
             let home_button = IconButton::new(IconId::new(HOME_ICON)).label(tl!("Home")).selected(home).show(ui);
