@@ -199,6 +199,14 @@ fn title_bar(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         })
         .show(ui, |ui, _| {
             let home = app.active.is_none() && !app.combine_showing();
+            // AppKit traffic lights keep their native size even when UI zoom is below 100%.
+            #[cfg(target_os = "macos")]
+            {
+                let native = ui.ctx().native_pixels_per_point().unwrap_or(1.);
+                let safe_edge = 132. * native / ui.ctx().pixels_per_point();
+                let gap = safe_edge - ui.cursor().left();
+                if gap > 0. { ui.add_space(gap); }
+            }
             let home_button = IconButton::new(IconId::new(HOME_ICON)).label(tl!("Home")).selected(home).show(ui);
             if home_button.clicked() {
                 #[cfg(not(target_arch = "wasm32"))]
