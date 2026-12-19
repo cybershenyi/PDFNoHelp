@@ -6,7 +6,10 @@ use std::sync::Arc;
 #[derive(Clone)]
 struct Draft {
     image: Option<(Arc<egui::ColorImage>, egui::TextureHandle, egui::TextureHandle)>,
-    original: Option<Arc<Vec<u8>>>,
+    original: Option<SignatureImage>,
+    tone: Tone,
+    zoom: f32,
+    pan: Vec2,
     square: bool,
     angle: f64,
     offset: egui::Vec2,
@@ -26,6 +29,9 @@ impl Default for Draft {
             live: false,
             image: None,
             original: None,
+            tone: Tone::default(),
+            zoom: 1.,
+            pan: Vec2::ZERO,
             square: false,
             size: 4.2,
             multiply: true,
@@ -108,18 +114,9 @@ fn tr(cn: &'static str, en: &'static str) -> &'static str {
 fn load(app: &mut PdfCraftApp, ctx: &egui::Context, key: Id, mut d: Draft, bytes: &[u8]) {
     match decode_stamp(bytes).and_then(trim) {
         Ok(img) => {
-            let pixels = egui::ColorImage::from_rgba_unmultiplied(img.size(), img.rgba());
-            let mut cutout = pixels.clone();
-            for c in &mut cutout.pixels {
-                *c = ink(*c, Color32::WHITE);
-            }
-            let source = Arc::new(pixels);
-            d.original = Some(img.bytes().clone());
-            d.image = Some((
-                source.clone(),
-                ctx.load_texture("seal", egui::ImageData::Color(source), egui::TextureOptions::LINEAR),
-                ctx.load_texture("seal-ink", cutout, egui::TextureOptions::LINEAR),
-            ));
+            d.original = Some(img);
+            d.tone = Tone::default();
+            d.refresh(ctx);
             d.angle = 0.;
             d.size = if d.square { 2. } else { 4.2 };
             d.live = true;
@@ -130,7 +127,80 @@ fn load(app: &mut PdfCraftApp, ctx: &egui::Context, key: Id, mut d: Draft, bytes
     }
 }
 const UV: Rect = Rect::from_min_max(Pos2::ZERO, pos2(1., 1.));
+#[derive(Default, Clone, Copy, PartialEq)]
+struct Tone {
+    exposure: f32,
+    saturation: f32,
+    hue: f32,
+}
+
+impl Tone {
+    // Work from unpremultiplied source pixels every time. Keep alpha unchanged.
+    fn adjust(self, rgba: &mut [u8]) {
+        if self == Self::default() {
+            return;
+        }
+        let gain = (self.exposure / 2.2).exp2();
+        for p in rgba.chunks_exact_mut(4) {
+            let [r, g, b] = [p[0] as f32, p[1] as f32, p[2] as f32];
+            let max = r.max(g).max(b);
+            let delta = max - r.min(g).min(b);
+            let h = if delta == 0. {
+                0.
+            } else if max == r {
+                (g - b) / delta
+            } else if max == g {
+                2. + (b - r) / delta
+            } else {
+                4. + (r - g) / delta
+            };
+            let hue = (h + self.hue / 60.).rem_euclid(6.);
+            let chroma = (delta * (1. + self.saturation / 100.)).min(max);
+            for (v, center) in p[..3].iter_mut().zip([0., 2., 4.]) {
+                let dist = (hue - center).abs();
+                *v = ((max - chroma * (dist.min(6. - dist) - 1.).clamp(0., 1.)) * gain).round() as u8;
+            }
+        }
+    }
+}
+
+#[test]
+fn tone_preserves_alpha_and_resets() {
+    let mut sample = [255, 0, 0, 128, 255, 255, 255, 255];
+    Tone::default().adjust(&mut sample);
+    assert_eq!(sample[0], 255);
+    Tone { hue: 120., ..Default::default() }.adjust(&mut sample);
+    assert_eq!(sample, [0, 255, 0, 128, 255, 255, 255, 255]);
+    Tone { saturation: -100., exposure: -1., hue: 0. }.adjust(&mut sample);
+    assert_eq!(sample[0], sample[1]);
+    assert!(sample[0] < 255);
+}
+
 impl Draft {
+    fn refresh(&mut self, ctx: &egui::Context) {
+        let Some(img) = self.original.as_ref() else { return };
+        let [w, h] = img.size();
+        let stride = w.max(h).div_ceil(1024).max(1);
+        let mut rgba = if stride == 1 {
+            img.rgba().to_vec()
+        } else {
+            img.rgba().chunks_exact(w * 4).step_by(stride).flat_map(|row| row.chunks_exact(4).step_by(stride).flatten().copied()).collect()
+        };
+        self.tone.adjust(&mut rgba);
+        let pixels = egui::ColorImage::from_rgba_unmultiplied([w.div_ceil(stride), h.div_ceil(stride)], &rgba);
+        let mut cutout = pixels.clone();
+        for c in &mut cutout.pixels {
+            *c = ink(*c, Color32::WHITE);
+        }
+        let source = Arc::new(pixels);
+        self.image = Some((
+            source.clone(),
+            ctx.load_texture("seal", egui::ImageData::Color(source), egui::TextureOptions::LINEAR),
+            ctx.load_texture("seal-ink", cutout, egui::TextureOptions::LINEAR),
+        ));
+        self.live = true;
+    }
+
     fn side(&self) -> f64 {
         self.size * 72. / 2.54
     }
@@ -300,6 +370,29 @@ pub(super) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> bool {
                 d.angle = (f64::from(t % 301) - 150.) / 10.;
             }
         });
+        if d.original.is_some() {
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.strong(tr("印章调色", "Stamp color"));
+                if ui.button(tr("重置调色", "Reset color")).clicked() {
+                    d.tone = Tone::default();
+                }
+            });
+            for (label, v, max, step, unit) in [
+                (tr("曝光", "Exposure"), &mut d.tone.exposure, 2., 0.05, " EV"),
+                (tr("饱和度", "Saturation"), &mut d.tone.saturation, 100., 1., "%"),
+                (tr("色相", "Hue"), &mut d.tone.hue, 180., 1., "°"),
+            ] {
+                ui.horizontal(|ui| {
+                    ui.add_sized([65., 23.], egui::Label::new(label));
+                    ui.spacing_mut().slider_width = (ui.available_width() - 78.).max(38.);
+                    ui.add(egui::Slider::new(v, -max..=max).step_by(step).suffix(unit));
+                });
+            }
+            if d.tone != prev.tone {
+                d.refresh(ui.ctx());
+            }
+        }
         ui.separator();
         ui.label(egui::RichText::new(tr("叠放方式", "Layering")).strong());
         let w = (ui.available_width() - 6.) / 2.;
@@ -327,13 +420,45 @@ pub(super) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> bool {
             d.place(wh, prev.center(wh));
         }
         ui.separator();
-        ui.label(egui::RichText::new(tr("位置预览", "Preview")).strong());
+        ui.horizontal_wrapped(|ui| {
+            ui.strong(tr("位置预览", "Preview"));
+            ui.label(format!("{:.0}%", d.zoom * 100.));
+            if ui.button(tr("适合页面", "Fit page")).clicked() {
+                d.zoom = 1.;
+                d.pan = Vec2::ZERO;
+            }
+        });
         let scale = ((ui.available_width() - 16.).max(1.) / wh.x).min(300. / wh.y);
-        ui.small(tr("拖动定位 · 拖动蓝点旋转", "Drag to move · Blue handle to rotate"));
+        ui.small(tr("滚轮缩放 · 拖动定位 · 蓝点旋转", "Scroll to zoom · Drag to move · Blue handle to rotate"));
         let (preview, resp) = ui.allocate_exact_size(vec2(ui.available_width(), wh.y * scale + 16.), Sense::click_and_drag());
         ui.painter().rect_filled(preview, 7., theme.soft);
-        let page = Rect::from_center_size(preview.center(), wh * scale);
-        let painter = ui.painter().with_clip_rect(ui.clip_rect().intersect(page));
+        if resp.hovered()
+            && let Some(at) = ui.input(|i| i.pointer.hover_pos())
+        {
+            let steps = ui.input_mut(|input| {
+                input.smooth_scroll_delta.y = 0.;
+                input
+                    .events
+                    .iter()
+                    .filter_map(|e| match e {
+                        egui::Event::MouseWheel { delta, .. } if delta.y != 0. => Some(delta.y.signum()),
+                        _ => None,
+                    })
+                    .sum::<f32>()
+            });
+            if steps != 0. {
+                let old = d.zoom;
+                d.zoom = (old + steps * 0.1).clamp(1., 8.);
+                let focus = at - preview.center();
+                d.pan = focus - (focus - d.pan) * (d.zoom / old);
+                ui.ctx().request_repaint();
+            }
+        }
+        let scale = scale * d.zoom;
+        let bound = (wh * scale - preview.size() + Vec2::splat(16.)).max(Vec2::ZERO) * 0.5;
+        d.pan = d.pan.clamp(-bound, bound);
+        let page = Rect::from_center_size(preview.center() + d.pan, wh * scale);
+        let painter = ui.painter().with_clip_rect(ui.clip_rect().intersect(preview).intersect(page));
         painter.rect_filled(page, 1., Color32::WHITE);
         if let Some(placed) = view.session.placed.iter().find(|v| v.page == current)
             && let TextureState::Ready(t) = &placed.picture
@@ -350,7 +475,7 @@ pub(super) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> bool {
         let center = page.min + d.center(wh) * scale;
         let radius = d.side() as f32 * scale / 2.;
         let handle = |a: f64| center + Vec2::angled(a.to_radians() as f32 - std::f32::consts::FRAC_PI_2) * (radius - 4.).max(2.);
-        let knob = ui.interact(Rect::from_center_size(handle(d.angle), Vec2::splat(14.)), key.with("turn"), Sense::drag());
+        let knob = ui.interact(Rect::from_center_size(handle(d.angle), Vec2::splat(14.)).intersect(preview), key.with("turn"), Sense::drag());
         if knob.dragged()
             && let Some(at) = knob.interact_pointer_pos()
         {
@@ -434,6 +559,20 @@ pub(super) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> bool {
             pages.push((index, [x, y, x + side, y + side]));
         }
         let before = doc.added().iter().filter(|a| a.page == page).count();
+        let bytes = if d.tone == Tone::default() {
+            bytes.bytes().clone()
+        } else {
+            let [w, h] = bytes.size();
+            let mut rgba = bytes.rgba().to_vec();
+            d.tone.adjust(&mut rgba);
+            match SignatureImage::from_rgba(w as u32, h as u32, rgba) {
+                Ok(image) => image.bytes().clone(),
+                Err(err) => {
+                    app.notify_error(err.to_string());
+                    return expanded;
+                }
+            }
+        };
         let edit = Edit::PlaceSeal { pages, name: "seal.png".into(), bytes: bytes.clone(), multiply: d.multiply, fixed: d.fixed, angle: d.angle };
         if app.apply_edit(ui.ctx(), edit) {
             d.live = false;

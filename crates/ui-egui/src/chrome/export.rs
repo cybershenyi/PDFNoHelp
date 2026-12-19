@@ -16,6 +16,17 @@ struct Config {
 fn path() -> Option<PathBuf> {
     crate::settings::resolution().dir.as_ref().map(|d| d.join("export.json"))
 }
+fn last_directory() -> Option<PathBuf> {
+    let bytes = std::fs::read(path()?.with_file_name("export-folder.json")).ok()?;
+    serde_json::from_slice::<PathBuf>(&bytes).ok().filter(|p| p.is_absolute())
+}
+fn remember_directory(dir: &std::path::Path) -> Option<()> {
+    let file = path()?.with_file_name("export-folder.json");
+    std::fs::create_dir_all(file.parent()?).ok()?;
+    let tmp = file.with_extension("json.tmp");
+    std::fs::write(&tmp, serde_json::to_vec(dir).ok()?).ok()?;
+    std::fs::rename(tmp, file).ok()
+}
 impl Config {
     fn read() -> Option<Self> {
         let data = std::fs::read(path()?).ok()?;
@@ -114,7 +125,11 @@ pub(super) fn show(app: &mut PdfCraftApp, ctx: &egui::Context, open: bool, quick
     let Some((index, id)) = app.active_ids() else { return };
     let mut run = None;
     if open {
-        state.draft = Some((id, state.saved.clone().unwrap_or_default()));
+        let mut cfg = state.saved.clone().unwrap_or_default();
+        if let Some(dir) = last_directory() {
+            cfg.dir = dir;
+        }
+        state.draft = Some((id, cfg));
     }
     if state.confirm.is_none()
         && state.draft.is_none()
@@ -179,6 +194,9 @@ pub(super) fn show(app: &mut PdfCraftApp, ctx: &egui::Context, open: bool, quick
                         choose = true
                     }
                     ui.label(c.dir.to_string_lossy().as_ref());
+                    if c.dir.is_absolute() && !c.dir.is_dir() {
+                        ui.label(tr("原文件夹不可用，请重新选择", "Folder unavailable. Choose another folder."));
+                    }
                 });
                 ui.separator();
                 ui.label(tr("字体嵌入方式", "Font embedding"));
@@ -218,24 +236,27 @@ pub(super) fn show(app: &mut PdfCraftApp, ctx: &egui::Context, open: bool, quick
             });
         });
         if choose {
-            app.pick_file(
-                PickRequest::folder("pdfnohelp.export").title(tr("选择导出文件夹", "Choose export folder")),
-                None,
-                move |_, ctx, picked| {
-                    if let Some(dir) = picked.first_path() {
-                        ctx.data_mut(|m| {
-                            if let Some(mut state) = m.get_temp::<State>(slot()) {
-                                if let Some((d, draft)) = &mut state.draft
-                                    && *d == owner
-                                {
-                                    draft.dir = dir.to_path_buf();
-                                }
-                                m.insert_temp(slot(), state);
-                            }
-                        });
+            let mut request = PickRequest::folder("pdfnohelp.export").title(tr("选择导出文件夹", "Choose export folder"));
+            if c.dir.is_dir() {
+                request.directory = Some(c.dir.clone());
+            }
+            app.pick_file(request, None, move |app, ctx, picked| {
+                if let Some(dir) = picked.first_path() {
+                    if remember_directory(dir.as_ref()).is_none() {
+                        app.notify(tr("未能记住保存位置", "Could not remember folder"));
                     }
-                },
-            );
+                    ctx.data_mut(|m| {
+                        if let Some(mut state) = m.get_temp::<State>(slot()) {
+                            if let Some((d, draft)) = &mut state.draft
+                                && *d == owner
+                            {
+                                draft.dir = dir.to_path_buf();
+                            }
+                            m.insert_temp(slot(), state);
+                        }
+                    });
+                }
+            });
         }
         if ok {
             run = Some((c, false));
@@ -266,6 +287,9 @@ pub(super) fn show(app: &mut PdfCraftApp, ctx: &egui::Context, open: bool, quick
                 Err(msg) => {
                     if fast && !cfg.dir.is_dir() {
                         state.saved = None;
+                    }
+                    if !fast {
+                        state.draft = Some((id, cfg));
                     }
                     app.notify(format!("{} {}", tr("导出失败", "Export failed"), msg));
                 }
@@ -337,7 +361,10 @@ fn export(app: &mut PdfCraftApp, ctx: &egui::Context, id: DocId, cfg: &Config, f
         .map(|i| cfg.dir.join(if i == 1 { format!("{base}.pdf") } else { format!("{base}-{i}.pdf") }))
         .find(|p| !p.exists() && !p.is_symlink())
         .ok_or("Too many files")?;
-    let bytes = app.session.export_with_fonts(id, if fast { Mode::Original } else { cfg.mode }, true, cfg.fonts).map_err(|e| e.to_string())?;
+    let bytes = app.session.export_with_fonts(id, if fast { Mode::Original } else { cfg.mode }, true, cfg.fonts).map_err(|e| match e {
+        pdfcraft_engine::EditError::Write(reason) => reason,
+        other => other.to_string(),
+    })?;
     let taken = app.host.files().write(&path, &bytes, WriteIntent::SaveAs).map_err(|e| e.to_string())?;
     if !taken {
         app.mark_written_from(id, &path);

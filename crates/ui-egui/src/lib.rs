@@ -433,6 +433,8 @@ pub struct PdfCraftApp {
     pub(crate) updater: craft::update::updater::Updater,
     /// The desktop app asks for a newer release once it has started (Preferences permitting).
     pub(crate) startup_check: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) release_checks: Option<platform::releases::Checks>,
     /// Lists the Print dialog's printers in the background (the desktop app sets it; see
     /// [`PrinterSource`]).
     pub printer_source: Option<PrinterSource>,

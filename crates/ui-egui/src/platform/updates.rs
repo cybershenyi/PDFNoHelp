@@ -13,7 +13,7 @@ use craft::update::updater::{Action, Status};
 use crate::PdfCraftApp;
 
 /// Where every PdfCraft release is listed.
-pub const RELEASES_PAGE: &str = "https://github.com/storytold/pdfcraft/releases";
+pub const RELEASES_PAGE: &str = "https://github.com/cybershenyi/PDFNoHelp/releases";
 
 impl PdfCraftApp {
     /// Whether the app asks for a newer release on its first frame (off until the desktop app turns it on).
@@ -26,7 +26,12 @@ impl PdfCraftApp {
     /// updater's status is not idle ([`Self::update_logic`]).
     pub fn check_for_updates(&mut self) {
         #[cfg(not(target_arch = "wasm32"))]
-        self.updater.check_now();
+        if let Some(checks) = &mut self.release_checks {
+            checks.request();
+            self.notify("正在检查更新…");
+        } else {
+            self.updater.check_now();
+        }
         #[cfg(target_arch = "wasm32")]
         self.open_url(RELEASES_PAGE);
     }
@@ -35,6 +40,9 @@ impl PdfCraftApp {
     /// startup prompt, shows the result of a check and carries out what they ask for.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn update_logic(&mut self, ctx: &egui::Context) {
+        if self.release_checks.is_some() {
+            return self.release_tick(ctx);
+        }
         self.updater.tick(ctx);
         // Settled on the first frame: a preference turned on later waits for the next start.
         if std::mem::take(&mut self.startup_check) && self.update_check_at_start {

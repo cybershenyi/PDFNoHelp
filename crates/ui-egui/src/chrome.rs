@@ -65,6 +65,8 @@ pub(crate) fn shell(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         .show(ui, app);
     // PLAN: assumed `set_screen_mode(&mut self, ScreenMode)` (pdf-shell-w8)
     app.set_screen_mode(out.screen_mode);
+    #[cfg(not(target_arch = "wasm32"))]
+    app.release_modal(ui.ctx());
 }
 
 /// The dock, under the veil that shows files held over the window. Files dropped on the window open as
@@ -197,23 +199,7 @@ fn title_bar(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         })
         .show(ui, |ui, _| {
             let home = app.active.is_none() && !app.combine_showing();
-            #[cfg(not(target_arch = "wasm32"))]
-            let brand = (ui.available_width() > 409.).then(|| {
-                let name = (ui.available_width() > 520.).then_some(if zh { "PDF不求人" } else { "PDFNoHelp" });
-                let size = egui::vec2(if name.is_some() { 111. } else { 30. }, 27.);
-                (ui.allocate_exact_size(size, egui::Sense::hover()).0, name)
-            });
             let home_button = IconButton::new(IconId::new(HOME_ICON)).label(tl!("Home")).selected(home).show(ui);
-            // The shell centres its own controls after laying out the leading row.
-            #[cfg(not(target_arch = "wasm32"))]
-            if let Some((rect, name)) = brand {
-                let center = egui::pos2(rect.left() + 13.5, home_button.response().rect.center().y);
-                crate::home::desk::brand(ui, center);
-                if let Some(name) = name {
-                    let color = crate::home::desk::skin(crate::home::desk::dark(app, ui)).ink;
-                    ui.painter().text(center + egui::vec2(20., 0.), egui::Align2::LEFT_CENTER, name, egui::FontId::proportional(14.), color);
-                }
-            }
             if home_button.clicked() {
                 #[cfg(not(target_arch = "wasm32"))]
                 crate::home::desk::reset(ui.ctx());

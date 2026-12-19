@@ -644,6 +644,32 @@ fn export_metadata(doc: &pdfcraft_cos::Document) -> Result<(Option<pdfcraft_cos:
     Ok((info, xmp))
 }
 
+// PdfString.hex describes the PDF syntax, not the string value. The writer
+// converts binary literal strings (e.g. UTF-16 authors) to hex automatically.
+fn same_info(a: &pdfcraft_cos::Dict, b: &pdfcraft_cos::Dict) -> bool {
+    use pdfcraft_cos::Object;
+    fn equal(a: &Object, b: &Object) -> bool {
+        match (a,b) {
+            (Object::String(x), Object::String(y)) => x.bytes == y.bytes,
+            (Object::Dict(x), Object::Dict(y)) => same_info(x,y),
+            (Object::Array(x), Object::Array(y)) => x.len() == y.len() && x.iter().zip(y.iter()).all(|(l,r)| equal(l,r)),
+            _ => a == b,
+        }
+    }
+    a.len() == b.len() && a.iter().all(|(k,v)| b.get(k).is_some_and(|other| equal(v,other)))
+}
+
+#[test]
+fn info_checks_bytes_not_pdf_literal_syntax() {
+    let author = |last,hex| {
+        let mut d = pdfcraft_cos::Dict::new();
+        d.set(b"Author".to_vec(),pdfcraft_cos::Object::String(pdfcraft_cos::PdfString{bytes:vec![254,255,78,last],hex}));
+        d
+    };
+    assert!(same_info(&author(45,false),&author(45,true)));
+    assert!(!same_info(&author(45,false),&author(46,true)));
+}
+
 impl Session {
     /// Produce a checked copy without rebasing the live editor or stamping ModDate.
     pub fn export_copy(&self, id: DocId, mode: ExportMetadata, retain_security: bool) -> Result<Arc<Vec<u8>>, EditError> {
@@ -731,7 +757,13 @@ impl Session {
         }
         check_fonts(&source, &copy, fonts)?;
         let expected = if mode == ExportMetadata::Original { &source } else { &copy };
-        if export_metadata(expected)? != export_metadata(&out)? {
+        let (before, xmp) = export_metadata(expected)?;
+        let (after, written_xmp) = export_metadata(&out)?;
+        if xmp != written_xmp || match (before, after) {
+            (Some(a), Some(b)) => !same_info(&a,&b),
+            (None,None) => false,
+            _ => true,
+        } {
             return Err(fail("导出元数据核对失败，未写入文件。".into()));
         }
         Ok(bytes)

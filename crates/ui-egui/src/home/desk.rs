@@ -71,7 +71,7 @@ pub(crate) fn icon(ui: &Ui, idx: usize, center: egui::Pos2, sz: f32, c: C) {
 }
 pub(crate) fn brand(ui: &Ui, center: egui::Pos2) {
     if let Some(t) = texture(ui.ctx(), "solo.goose", include_bytes!("../../../../assets/app-icon/pdfsolo/app-256.png")) {
-        let r = Rect::from_center_size(center, vec2(27., 27.));
+        let r = Rect::from_center_size(center, vec2(63., 63.));
         ui.painter().image(t.id(), r, Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)), C::WHITE);
     }
 }
@@ -261,40 +261,72 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut Ui) {
                 ui.spacing_mut().item_spacing = vec2(6., 0.);
                 let width = ui.available_width().max(160.);
                 if st.tab == 0 {
-                    let (r, _) = ui.allocate_exact_size(vec2(width, if width > 650. { 175. } else { 158. }), Sense::hover());
-                    ui.painter().rect_filled(r, 16., t.banner);
-                    let x = r.left() + if width < 460. { 14. } else { 28. };
-                    if width > 590.
+                    let tight = width < 525.;
+                    let stacked = width < 665.;
+                    let inset = if tight { 14. } else { 26. };
+                    let decoration = if width > 830. { (width - 670.).min(381.) } else { 0. };
+                    let mut frame = egui::Frame::new()
+                        .fill(t.banner)
+                        .corner_radius(16)
+                        .inner_margin(egui::Margin { left: inset as i8, right: inset as i8, top: 19, bottom: 19 })
+                        .begin(ui);
+                    let body = &mut frame.content_ui;
+                    body.set_width(width - 2. * inset);
+                    let origin = body.cursor().min;
+                    let x = origin.x;
+                    let offset = if width >= 340. { 72. } else { 0. };
+                    if offset > 0. {
+                        brand(body, origin + vec2(30., 31.));
+                    }
+                    body.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.;
+                        ui.add_space(offset);
+                        ui.vertical(|ui| {
+                            ui.set_width((width - 2. * inset - offset - decoration).max(115.));
+                            ui.spacing_mut().item_spacing = vec2(7., 6.);
+                            let v = app.build_version.clone().unwrap_or_else(pdfcraft_engine::build_info::version);
+                            let build = format!("{}  ·  {} {} (UTC+8)", v, tr("构建于", "Built"), env!("PDFNOHELP_BUILT"));
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(
+                                    egui::RichText::new(tr("欢迎使用 PDF不求人", "Welcome to PDFNoHelp"))
+                                        .size(if tight { 18. } else { 24. })
+                                        .color(t.ink),
+                                );
+                                if !stacked {
+                                    ui.label(egui::RichText::new(&build).size(12.).color(t.sub));
+                                }
+                            });
+                            ui.horizontal_wrapped(|ui| {
+                                let (shield, _) = ui.allocate_exact_size(vec2(15., 15.), Sense::hover());
+                                icon(ui, 15, shield.center(), 15., t.sub);
+                                ui.label(egui::RichText::new(tr("本地处理，文件无需上传", "Files stay on your device")).size(13.).color(t.sub));
+                            });
+                            if stacked {
+                                ui.label(egui::RichText::new(build).size(12.).color(t.sub));
+                            }
+                            ui.horizontal_wrapped(|ui| {
+                                ui.visuals_mut().hyperlink_color = t.blue;
+                                for (label, repo) in
+                                    [(tr("基于开源项目", "Based on"), "storytold/pdfcraft"), (tr("本项目", "Project"), "cybershenyi/PDFNoHelp")]
+                                {
+                                    ui.label(egui::RichText::new(label).size(12.).color(t.sub));
+                                    ui.hyperlink_to(egui::RichText::new(repo).size(12.), format!("https://github.com/{repo}"));
+                                }
+                            });
+                        });
+                    });
+                    body.add_space(18.);
+                    body.allocate_space(vec2(1., 36.));
+                    let r = frame.end(ui).rect;
+                    if decoration > 0.
                         && let Some(pic) = texture(&ctx, "solo.hero", include_bytes!("desk/hero.png"))
                     {
-                        let sw = (width - 335.).min(381.);
                         ui.painter().image(
                             pic.id(),
-                            Rect::from_center_size(r.right_center() - vec2(sw * 0.5 + 9., 0.), vec2(sw, sw / 2.4)),
+                            Rect::from_center_size(r.right_center() - vec2(decoration * 0.5 + 9., 0.), vec2(decoration, decoration / 2.4)),
                             Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)),
                             C::WHITE,
                         );
-                    }
-                    text(
-                        ui,
-                        pos2(x, r.top() + 41.),
-                        Align2::LEFT_CENTER,
-                        tr("欢迎使用 PDF不求人", "Welcome to PDFNoHelp"),
-                        if width < 530. { 21. } else { 26. },
-                        t.ink,
-                    );
-                    icon(ui, 15, pos2(x + 8., r.top() + 76.), 15., t.sub);
-                    text(
-                        ui,
-                        pos2(x + 22., r.top() + 76.),
-                        Align2::LEFT_CENTER,
-                        tr("本地处理，文件无需上传", "Files stay on your device"),
-                        13.,
-                        t.sub,
-                    );
-                    let v = app.build_version.clone().unwrap_or_else(pdfcraft_engine::build_info::version);
-                    if width > 725. {
-                        text(ui, pos2(x + if tr("中", "") == "中" { 262. } else { 325. }, r.top() + 44.), Align2::LEFT_CENTER, &v, 12., t.sub);
                     }
                     let y = r.bottom() - 57.;
                     if button(ui, Rect::from_min_size(pos2(x, y), vec2(127., 36.)), 4, tr("打开文件", "Open file"), t, 2) {
@@ -364,14 +396,6 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut Ui) {
                 } else {
                     recent(ui, app, &mut st, t, width);
                 }
-                ui.add_space(18.);
-                ui.horizontal_wrapped(|ui| {
-                    ui.small(tr("基于开源项目", "Based on"));
-                    ui.hyperlink_to("storytold/pdfcraft", "https://github.com/storytold/pdfcraft");
-                    ui.separator();
-                    ui.small(tr("本项目", "Project"));
-                    ui.hyperlink_to("cybershenyi/PDFNoHelp", "https://github.com/cybershenyi/PDFNoHelp");
-                });
             });
         });
     }

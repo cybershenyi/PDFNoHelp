@@ -785,6 +785,7 @@ fn app_creator<'a>(
             }
             set_taskbar_icon(window);
         }
+        app.enable_release_notices();
         app.set_startup_update_check(!is_nightly());
         app.printer_source = Some(pdfcraft_ui_egui::system_printers());
         app.two_sided_source = Some(pdfcraft_ui_egui::system_two_sided());
