@@ -203,7 +203,7 @@ fn title_bar(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
             #[cfg(target_os = "macos")]
             {
                 let native = ui.ctx().native_pixels_per_point().unwrap_or(1.);
-                let safe_edge = 132. * native / ui.ctx().pixels_per_point();
+                let safe_edge = 68. * native / ui.ctx().pixels_per_point();
                 let gap = safe_edge - ui.cursor().left();
                 if gap > 0. { ui.add_space(gap); }
             }
