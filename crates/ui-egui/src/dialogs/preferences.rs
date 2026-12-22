@@ -464,7 +464,7 @@ impl Texts {
         use pdfcraft_engine::dates::DATE_FORMATS;
         let native_pixels = ctx.native_pixels_per_point().unwrap_or(1.0);
         let system_text_scale = craft::ui::runtime::env::system_text_scale(ctx).unwrap_or(1.0);
-        let auto_percent = ui_scale::percent(ui_scale::drawn(None, system_text_scale, native_pixels));
+        let auto_percent = ui_scale::percent(ui_scale::zoom(None, system_text_scale, native_pixels));
         let sample = |f: &str| format!("{}   {f}", app.date_text(Some(f)).unwrap_or_default());
         let interface = i18n::current().picker_name(|text| picker_text_is_drawable(ctx, text));
         let bad = app.date_text(None).map(|today| pdfcraft_engine::dates::unwritable(&today)).unwrap_or_default();

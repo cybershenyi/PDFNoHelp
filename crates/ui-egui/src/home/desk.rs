@@ -71,7 +71,7 @@ pub(crate) fn icon(ui: &Ui, idx: usize, center: egui::Pos2, sz: f32, c: C) {
 }
 pub(crate) fn brand(ui: &Ui, center: egui::Pos2) {
     if let Some(t) = texture(ui.ctx(), "solo.goose", include_bytes!("../../../../assets/app-icon/pdfsolo/app-256.png")) {
-        let r = Rect::from_center_size(center, vec2(63., 63.));
+        let r = Rect::from_center_size(center, vec2(82., 82.));
         ui.painter().image(t.id(), r, Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)), C::WHITE);
     }
 }
@@ -274,11 +274,8 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut Ui) {
                     body.set_width(width - 2. * inset);
                     let origin = body.cursor().min;
                     let x = origin.x;
-                    let offset = if width >= 340. { 72. } else { 0. };
-                    if offset > 0. {
-                        brand(body, origin + vec2(30., 31.));
-                    }
-                    body.horizontal_top(|ui| {
+                    let offset = if width >= 340. { 94. } else { 0. };
+                    let header = body.horizontal_top(|ui| {
                         ui.spacing_mut().item_spacing.x = 0.;
                         ui.add_space(offset);
                         ui.vertical(|ui| {
@@ -315,6 +312,9 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut Ui) {
                             });
                         });
                     });
+                    if offset > 0. {
+                        brand(body, pos2(x + 41., header.response.rect.center().y));
+                    }
                     body.add_space(18.);
                     body.allocate_space(vec2(1., 36.));
                     let r = frame.end(ui).rect;

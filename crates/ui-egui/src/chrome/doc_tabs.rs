@@ -12,7 +12,8 @@ use craft::platform::open::CAN_REVEAL;
 use craft::ui::buttons::Button;
 use craft::ui::contract::overlay::Dismiss;
 use craft::ui::contract::{
-    Bind, CollectionEvent, DropAt, DropKind, DropPlace, ListDrag, Props as _, ReorderRule, Show as _, ShowCollection as _, ShowContainer as _, Sizing,
+    Bind, CollectionEvent, DropAt, DropKind, DropPlace, ListDrag, Props as _, ReorderRule, RowPreview, Show as _, ShowCollection as _,
+    ShowContainer as _, Sizing,
 };
 use craft::ui::layout_components::Row;
 use craft::ui::menu::{Menu, MenuItem};
@@ -65,7 +66,7 @@ pub(crate) fn strip(app: &mut PdfCraftApp, ui: &mut egui::Ui, place: Place) {
             .takes_drop(DropKind::new(DropPlace::Between, |_: &ListDrag<StripTab>, _| true))
             .can_close(move |key: &StripTab| entries_ref.iter().any(|entry| &entry.key == key && entry.closable))
             .reorder(ReorderRule::new())
-            .drag_badge(false)
+            .drag_preview(RowPreview::None)
             .can_drag(|key: &StripTab| matches!(key, StripTab::View(_)))
             .accepts(move |drag: &ListDrag<StripTab>, _, insert| {
                 if has_combine && insert >= item_count {
@@ -99,6 +100,14 @@ pub(crate) fn strip(app: &mut PdfCraftApp, ui: &mut egui::Ui, place: Place) {
 
     let shown = show_strip_row(ui, place, entries.len(), make_strip, show_strip);
     let Ok(output) = shown else { return };
+    if let Some(key @ StripTab::View(_)) = selected.as_ref()
+        && let Some((_, rect)) = output.tab_rects.iter().find(|(k, _)| k == key)
+    {
+        let mut line = *rect;
+        line.min.y = line.max.y - 2.;
+        ui.painter().with_clip_rect(output.response.response.rect).rect_filled(line, 1.,
+            if ui.visuals().dark_mode { egui::Color32::from_rgb(86,167,255) } else { egui::Color32::from_rgb(0,105,255) });
+    }
     let group_rects = paint_group_overlays(app, ui, &output.tab_rects);
     let response = output.response.response.clone();
     handle_strip_output(app, ui, place, &entries, output);
@@ -147,7 +156,7 @@ fn build_strip_entries(app: &mut PdfCraftApp, ui: &egui::Ui, place: Place) -> (V
         entries.push(StripEntry {
             key: StripTab::View(view.pane.key),
             label: name,
-            modified: doc.dirty,
+            modified: app.has_unsaved_work(index),
             closable: !view.pinned,
             tooltip,
             icon: Some(IconId::new(if view.pinned { "pin" } else { "file-text" })),
@@ -337,7 +346,7 @@ fn select_strip_tab(app: &mut PdfCraftApp, tab: StripTab) {
 fn handle_strip_output(app: &mut PdfCraftApp, ui: &egui::Ui, place: Place, entries: &[StripEntry], output: TabStripOutput<StripTab>) {
     for event in output.response.events {
         match event {
-            CollectionEvent::Selection(SelectionChange::Set(keys)) => {
+            CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } => {
                 for key in keys {
                     select_strip_tab(app, key);
                 }

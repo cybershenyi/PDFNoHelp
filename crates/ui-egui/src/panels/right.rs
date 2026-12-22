@@ -38,9 +38,12 @@ pub fn panel_body(app: &mut PdfCraftApp, ui: &mut egui::Ui, cx: &mut BodyCx<'_>,
         RightPanel::Search => super::search_ui::show(app, ui),
         _ => PanelResult::default(),
     };
+    let mut unsigned = false;
     let mut sig_action: Option<crate::sign_ui::PanelAction> = None;
     let mut a11y_action: Option<crate::a11y_ui::PanelAction> = None;
     let mut compare_action: Option<crate::compare_ui::PanelAction> = None;
+    let mut file_action: Option<crate::properties_panel::FileAction> = None;
+    let mut adopt: Option<crate::edit_text_ui::ImageSelection> = None;
     {
         let Some(doc) = app.session.get(id) else { return };
         let view = &mut app.views[index];
@@ -48,6 +51,7 @@ pub fn panel_body(app: &mut PdfCraftApp, ui: &mut egui::Ui, cx: &mut BodyCx<'_>,
         let sig_open = &mut app.sig_open;
         let a11y = &mut app.a11y;
         let tags_state = &mut app.tags_state;
+        let units = app.units;
         let compare = &app.compare;
         let comment_allowed = doc.allows_annotation();
         match panel {
@@ -57,6 +61,27 @@ pub fn panel_body(app: &mut PdfCraftApp, ui: &mut egui::Ui, cx: &mut BodyCx<'_>,
                 }
             }
             RightPanel::Signatures => {
+                let count = doc.signatures.iter().filter(|s| s.signed).count();
+                if count > 0 {
+                    let key = ui.make_persistent_id(("unsigned-copy", id, doc.edit_generation(), count));
+                    if ui.button(format!("删除所有签名（{count}）")).clicked() {
+                        ui.memory_mut(|m| m.data.insert_temp(key, true));
+                    }
+                    if ui.memory(|m| m.data.get_temp::<bool>(key)).unwrap_or(false) {
+                        let modal = egui::Modal::new(key).show(ui.ctx(), |ui| {
+                            ui.heading(format!("删除全部 {count} 个数字签名？"));
+                            ui.label("副本将无法验证原签名。原文件、图片和个人签名库保持不变。");
+                            ui.horizontal(|ui| {
+                                if ui.button("取消").clicked() { ui.close(); }
+                                if ui.button("另存未签名副本…").clicked() {
+                                    unsigned = true;
+                                    ui.close();
+                                }
+                            });
+                        });
+                        if modal.should_close() || unsigned { ui.memory_mut(|m| m.data.remove::<bool>(key)); }
+                    }
+                }
                 sig_action = crate::sign_ui::panel(ui, &doc.signatures, sig_open);
             }
             RightPanel::Accessibility => {
@@ -72,8 +97,32 @@ pub fn panel_body(app: &mut PdfCraftApp, ui: &mut egui::Ui, cx: &mut BodyCx<'_>,
                 result.edit = edit;
             }
             RightPanel::Compare => compare_action = crate::compare_ui::panel(ui, compare, id),
+            RightPanel::Properties => {
+                let picked = view.session.objects.single_image().map(|(page, index)| crate::edit_text_ui::ImageSelection::at(page, index));
+                let selection = view.session.image_selection.as_ref().or(picked.as_ref());
+                let page_turn = selection.and_then(|s| doc.info.pages.get(s.page)).map_or(0, |p| p.rotation % 360);
+                let cx = crate::properties_panel::Context {
+                    doc,
+                    selection,
+                    objects: view.session.objects.count(),
+                    units,
+                    rotation: (view.view.rotation % 360 + page_turn) % 360,
+                    key: view.page_input_id().with("properties-panel"),
+                    revisions: &view.revisions,
+                };
+                let out = crate::properties_panel::show(ui, &cx);
+                if out.edit.is_some() && view.session.image_selection.is_none() {
+                    adopt = picked;
+                }
+                result.edit = out.edit;
+                file_action = out.action;
+            }
             _ => {}
         }
+    }
+    if let Some(selection) = adopt {
+        // The edit clears an object selection that is not pending; the single picture stays selected as a picture.
+        app.views[index].session.image_selection = Some(selection);
     }
     if let Some(e) = result.edit {
         app.apply_edit(ui.ctx(), e);
@@ -81,11 +130,34 @@ pub fn panel_body(app: &mut PdfCraftApp, ui: &mut egui::Ui, cx: &mut BodyCx<'_>,
     if let Some((name, widget)) = result.field_properties {
         crate::prepare::dialog::open(app, &name, widget, crate::prepare::FieldTab::General);
     }
+    match file_action {
+        Some(crate::properties_panel::FileAction::Replace(page, i)) => app.replace_page_image_dialog(page, i),
+        Some(crate::properties_panel::FileAction::Save(page, i)) => app.save_page_image(page, i),
+        None => {}
+    }
     if let Some(a) = a11y_action {
         app.a11y_action(&ctx, index, a);
     }
     if let Some(a) = compare_action {
         app.compare_action(ui.ctx(), index, a);
+    }
+    if unsigned {
+        let target = app.pick_target(Some(id));
+        let request = craft::host::PickRequest::save("unsigned-copy").file_name("未签名副本.pdf").filter("PDF", &["pdf"]);
+        app.pick_first(request, target, move |app, _, mut path| {
+            path.set_extension("pdf");
+            if path.exists() || path.is_symlink() {
+                app.notify("请使用新文件名，原文件不会被覆盖。");
+                return;
+            }
+            match app.session.unsigned_copy(id) {
+                Ok(bytes) => match app.host.files().write(&path, &bytes, craft::host::WriteIntent::SaveAs) {
+                    Ok(_) => app.notify("已另存未签名副本"),
+                    Err(e) => app.notify(e.to_string()),
+                },
+                Err(e) => app.notify(e.to_string()),
+            }
+        });
     }
     match sig_action {
         Some(crate::sign_ui::PanelAction::Validate) => app.run_command(&ctx, "sign.validate"),

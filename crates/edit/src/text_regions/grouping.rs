@@ -301,14 +301,15 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
             // OCR words (invisible text over a scan) join only across a word space: a wider gap
             // is a table cell or a tab stop, which a rewrite would close up.
             let scanned = !mixed || (invisible(prev) == invisible(line) && (!invisible(line) || gap < prev.size.max(line.size) * 0.6));
-            scanned
+            let slot = prev.text.ends_with(['【', '［', '[', '：']) || line.text.starts_with(['】', '］', ']']);
+            scanned && !(slot && (gap >= smaller || line.text.trim().is_empty() || prev.text.trim().is_empty()))
                 && prev.bold == line.bold && (mixed || same_style(prev, line))
                 && same_plane(prev, line)
                 // The wider baseline tolerance joins unlike sizes at an adjoining edge (#3252).
                 // A raised smaller run can overlap that edge by rounding its advance (#7190).
                 // Allow only 1% of its size, so overprinted text and truly stacked rows stay apart.
                 && (rise.abs() < smaller * 0.2
-                    || ((gap >= 0.0 || (gap >= -smaller * 0.01 && smaller_rise > 0.0))
+                    || ((gap >= -1e-6 || (gap >= -smaller * 0.01 && smaller_rise > 0.0))
                         && smaller < larger * 0.9
                         && rise.abs() < larger * 0.5))
                 && gap >= -smaller * 0.2
@@ -342,6 +343,9 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
             }
             let Some(prev_row) = block.rows.last() else { return false };
             let Some(prev) = prev_row.first().and_then(|i| lines.get(*i)) else { return false };
+            if [prev, first].iter().any(|l| l.text.trim_end().ends_with(['【','［','：']) || l.text.trim_start().starts_with(['】','］'])) {
+                return false;
+            }
             let Some(pr) = frame_row_rect(prev_row, lines) else { return false };
             let gap = prev.frame_origin().1 - first.frame_origin().1;
             let tol = prev.size.max(first.size).max(1.0);

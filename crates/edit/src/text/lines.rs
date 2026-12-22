@@ -521,7 +521,7 @@ fn text_lines_in(
         let joins = last.is_some_and(|(piece, pen)| {
             let bt = pen.bt;
             let (near, gap) = pen.continues(&s, if bt == s.bt { 3.0 } else { 1.5 });
-            piece == si
+            !form_gap(&lines, &s, gap) && piece == si
                 && lines.last().is_some_and(|l| {
                     l.scope == s.scope && l.paint == s.paint && l.containers == s.containers && l.logical_order == s.logical_order
                 })
@@ -557,6 +557,7 @@ fn text_lines_in(
             l.visual_order |= s.visual_order;
             l.actual_text |= s.actual_text;
             l.clips |= s.state.render_mode >= 4;
+            l.hides |= s.state.render_mode == 3;
             if l.unreadable_mode.is_none() {
                 l.unreadable_mode = s.state.unreadable.as_deref().map(str::to_owned);
             }
@@ -585,6 +586,7 @@ fn text_lines_in(
                 logical_order: s.logical_order,
                 actual_text: s.actual_text,
                 clips: s.state.render_mode >= 4,
+                hides: s.state.render_mode == 3,
                 unreadable_mode: s.state.unreadable.as_deref().map(str::to_owned),
                 runs: vec![(s.text.clone(), s.ink.len(), false, String::from_utf8_lossy(&s.font).into_owned())],
                 soft_break: s.soft_break,
@@ -625,6 +627,13 @@ fn text_lines_in(
     Ok(lines)
 }
 
+// A form template often leaves an empty slot for text painted by a separate XObject.
+fn form_gap(lines: &[TextLine], next: &Shown, gap: f64) -> bool {
+    let Some(line) = lines.last() else { return false };
+    let edge = line.text.ends_with(['【', '［', '[', '：']) || next.text.starts_with(['】', '］', ']']);
+    edge && (gap >= next.size || (next.text.trim().is_empty() && next.text.chars().count() >= 4))
+}
+
 /// Joining independent text objects is safe only when they use the same text and graphics
 /// transforms and spacing. In particular, a nearby rotated label isn't part of this line.
 fn compatible_word(line: &TextLine, shown: &Shown) -> bool {
@@ -649,7 +658,7 @@ fn compatible_word(line: &TextLine, shown: &Shown) -> bool {
 fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream: usize) {
     let joins = last.is_some_and(|pen| {
         let bt = pen.bt;
-        lines.last().is_some_and(|l| l.scope == s.scope && l.paint == s.paint && l.containers == s.containers && l.logical_order == s.logical_order)
+        !form_gap(lines, &s, pen.continues(&s, 0.).1) && lines.last().is_some_and(|l| l.scope == s.scope && l.paint == s.paint && l.containers == s.containers && l.logical_order == s.logical_order)
             && (bt == s.bt || lines.last().is_some_and(|l| compatible_word(l, &s)))
             && (s.text.trim().is_empty() || lines.last().is_some_and(|l| continues_font(l, &s)))
             && (s.text.trim().is_empty()
@@ -679,6 +688,7 @@ fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream
         l.visual_order |= s.visual_order;
         l.actual_text |= s.actual_text;
         l.clips |= s.state.render_mode >= 4;
+        l.hides |= s.state.render_mode == 3;
         if l.unreadable_mode.is_none() {
             l.unreadable_mode = s.state.unreadable.as_deref().map(str::to_owned);
         }
@@ -706,6 +716,7 @@ fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream
             logical_order: s.logical_order,
             actual_text: s.actual_text,
             clips: s.state.render_mode >= 4,
+            hides: s.state.render_mode == 3,
             unreadable_mode: s.state.unreadable.as_deref().map(str::to_owned),
             runs: vec![(s.text.clone(), s.ink.len(), false, String::from_utf8_lossy(&s.font).into_owned())],
             soft_break: s.soft_break,

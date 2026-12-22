@@ -429,7 +429,7 @@ pub(super) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> bool {
             }
         });
         let scale = ((ui.available_width() - 16.).max(1.) / wh.x).min(300. / wh.y);
-        ui.small(tr("滚轮缩放 · 拖动定位 · 蓝点旋转", "Scroll to zoom · Drag to move · Blue handle to rotate"));
+        ui.small(tr("滚轮缩放 · 中键平移 · 左键定位 · 蓝点旋转", "Scroll to zoom · Middle drag to pan · Drag to move · Blue handle to rotate"));
         let (preview, resp) = ui.allocate_exact_size(vec2(ui.available_width(), wh.y * scale + 16.), Sense::click_and_drag());
         ui.painter().rect_filled(preview, 7., theme.soft);
         if resp.hovered()
@@ -456,6 +456,10 @@ pub(super) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> bool {
         }
         let scale = scale * d.zoom;
         let bound = (wh * scale - preview.size() + Vec2::splat(16.)).max(Vec2::ZERO) * 0.5;
+        if ui.input(|i| i.pointer.button_down(egui::PointerButton::Middle)
+            && i.pointer.press_origin().is_some_and(|p| preview.contains(p))) {
+            d.pan += ui.input(|i| i.pointer.delta());
+        }
         d.pan = d.pan.clamp(-bound, bound);
         let page = Rect::from_center_size(preview.center() + d.pan, wh * scale);
         let painter = ui.painter().with_clip_rect(ui.clip_rect().intersect(preview).intersect(page));
@@ -476,12 +480,12 @@ pub(super) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> bool {
         let radius = d.side() as f32 * scale / 2.;
         let handle = |a: f64| center + Vec2::angled(a.to_radians() as f32 - std::f32::consts::FRAC_PI_2) * (radius - 4.).max(2.);
         let knob = ui.interact(Rect::from_center_size(handle(d.angle), Vec2::splat(14.)).intersect(preview), key.with("turn"), Sense::drag());
-        if knob.dragged()
+        if knob.dragged_by(egui::PointerButton::Primary)
             && let Some(at) = knob.interact_pointer_pos()
         {
             d.angle = f64::from(((at - center).angle().to_degrees() + 270.).rem_euclid(360.) - 180.);
             d.place(wh, (center - page.min) / scale);
-        } else if (resp.clicked() || resp.dragged())
+        } else if (resp.clicked() || resp.dragged_by(egui::PointerButton::Primary))
             && let Some(at) = resp.interact_pointer_pos()
         {
             if resp.drag_started() || resp.clicked() {
@@ -494,7 +498,7 @@ pub(super) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> bool {
         d.paint(&painter, center, scale, 0, d.preview(app, ui.ctx(), current, true));
         let knob_pos = center + Vec2::angled(d.angle.to_radians() as f32 - std::f32::consts::FRAC_PI_2) * (radius - 4.).max(2.);
         painter.circle(knob_pos, 4., ink, Stroke::new(1., Color32::WHITE));
-        if resp.clicked() || resp.dragged() || knob.dragged() {
+        if resp.clicked() || resp.dragged_by(egui::PointerButton::Primary) || knob.dragged_by(egui::PointerButton::Primary) {
             d.live = true;
             ui.ctx().request_repaint();
         }

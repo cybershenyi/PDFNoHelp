@@ -356,7 +356,7 @@ fn export(app: &mut PdfCraftApp, ctx: &egui::Context, id: DocId, cfg: &Config, f
     }
     let doc = app.session.get(id).ok_or("PDF")?;
     let name = std::path::Path::new(&doc.name).file_stem().and_then(|s| s.to_str()).unwrap_or("PDF");
-    let base = format!("{}-{}", name, tr("导出", "export"));
+    let base = name;
     let path = (1..=9999)
         .map(|i| cfg.dir.join(if i == 1 { format!("{base}.pdf") } else { format!("{base}-{i}.pdf") }))
         .find(|p| !p.exists() && !p.is_symlink())

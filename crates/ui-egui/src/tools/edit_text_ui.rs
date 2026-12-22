@@ -14,9 +14,11 @@ use craft::behavior::hit::HitShape;
 use craft::behavior::kurbo::{BezPath, Point, Rect as DocRect, Shape as _};
 use craft::behavior::value::{EditEvent, GestureId, Mixed};
 use craft::behavior::{CanvasView, CursorIcon, PressPhase};
-use craft::draw::ui::transform::TransformBox;
+use craft::draw::ui::transform::{BoxLook, TransformBox};
 use craft::pages::ui::{PageBody, PlacedPage};
-use craft::text::ui::editor::{CaretLine, EditKind, EditorEnd, HostLine, HostRun, TextEditor, TextEditorHost, TextSelection};
+use craft::text::ui::editor::{
+    CaretAffinity, CaretLine, EditKind, EditorEnd, HostLine, HostRun, TextEditor, TextEditorHost, TextReplacement, TextSelection,
+};
 use craft::ui::canvas_controls::SelectionOutline;
 use craft::ui::contract::{Bind, Props as _, Show as _};
 use craft::ui::fonts::FontRef;
@@ -26,6 +28,7 @@ use egui::{Pos2, Rect, Vec2, pos2, vec2};
 use pdfcraft_engine::{Edit, ObjectKind, ObjectTarget};
 use pdfcraft_render::DocInfo;
 
+use super::caret_rows;
 use crate::canvas::page_parts::{Owner, PageLayer, PagePart, PagePartsOutput, PagePress};
 use crate::canvas::{PageGeometry, PageSession, PageXform};
 
@@ -39,10 +42,12 @@ mod layout;
 pub(crate) use background::TextBackground;
 use draft::{ParagraphCover, ParagraphText};
 pub use image::{CropMode, ImageAction, ImageSelection};
-pub(crate) use image::{PictureMenu, delete_picture, picture_context, picture_controls, picture_menu, picture_parts, picture_press, user_to_screen};
+pub(crate) use image::{
+    PictureMenu, delete_picture, flip_user_axis, picture_context, picture_controls, picture_menu, picture_parts, picture_press, user_to_screen,
+};
 pub(crate) use layout::editor_font;
 #[cfg(test)]
-use layout::{DARK_EDITOR_FILL, contrast, editor_fill, editor_job};
+use layout::{DARK_EDITOR_FILL, contrast, editor_fill, editor_job, source_face_keys};
 use layout::{color32, editor_galley, look_of, source_look};
 
 /// What an edit box shows text for: a page paragraph, or text added in this session.
@@ -75,7 +80,21 @@ pub(crate) fn selected_bytes(text: &str, selection: &TextSelection) -> Range<usi
     byte_of(text, chars.start)..byte_of(text, chars.end)
 }
 
-/// Format text ▸ Superscript or Subscript on `text`: on the `selection`, or all of it without one
+/// The size and rise of a raised, lowered or restored range `rise` when the size around it was
+/// picked as `chosen`; the range's own without one. The ratios are `ScriptRatios::default()`, the
+/// ones the panel's runs use (`LineEditor::runs`).
+fn rise_at(chosen: Option<f64>, rise: &pdfcraft_engine::RangeStyle) -> (Option<f64>, Option<f64>) {
+    use pdfcraft_engine::text_script::{Script, ScriptRatios};
+    let ratios = ScriptRatios::default();
+    match (chosen, rise.rise.and_then(Script::of_rise)) {
+        (Some(base), Some(script)) => (Some(base * ratios.size), Some(base * ratios.rise(script))),
+        (Some(base), None) => (Some(base), rise.rise),
+        (None, _) => (rise.size, rise.rise),
+    }
+}
+
+/// Format text ▸ Superscript or Subscript on text being added, which has no runs to raise: the
+/// Unicode forms of the characters of `text` in the `selection`, or all of it without one
 /// ([`pdfcraft_engine::text_script::toggle`]). A selection follows the converted characters and keeps
 /// which end is the caret. Whether the text changed.
 pub(crate) fn toggle_script(text: &mut String, selection: &mut Option<TextSelection>, script: pdfcraft_engine::text_script::Script) -> bool {
@@ -350,6 +369,9 @@ pub struct LineEditor {
     /// character spacing (pt) and horizontal scale (%), and what they were.
     pub extras: Extras,
     extras0: Extras,
+    /// Superscript or Subscript pressed and not yet applied: the raised or lowered runs
+    /// ([`pdfcraft_engine::text_script::Runs::rise_ranges`]), in bytes of `text`.
+    rise: Vec<pdfcraft_engine::RangeStyle>,
     /// The box's own Undo and Redo, which starts from the text the page has.
     pub(crate) history: TypingHistory,
 }
@@ -379,6 +401,7 @@ impl PartialEq for LineEditor {
             && self.size_chosen == other.size_chosen
             && self.extras == other.extras
             && self.extras0 == other.extras0
+            && self.rise == other.rise
     }
 }
 
@@ -445,7 +468,12 @@ impl LineEditor {
 
     /// Whether the paragraph with `text` in it differs from what was opened.
     fn changes_with(&self, text: &str) -> bool {
-        text != self.original || self.look != self.look0 || self.extras != self.extras0 || self.family_chosen || self.size_chosen
+        text != self.original
+            || self.look != self.look0
+            || self.extras != self.extras0
+            || self.family_chosen
+            || self.size_chosen
+            || !self.rise.is_empty()
     }
 
     /// Extra width permitted by the editor. Source containers now remain fixed.
@@ -499,14 +527,17 @@ impl LineEditor {
         // Rows aligned on their own, sent with every rewrite of the paragraph while it is open
         // (a colour or size change too): nothing in the page records them, so a rewrite without
         // them would undo them. Alone, they are sent only when they changed.
-        if self.anchor_rows && (self.text != self.original || style != pdfcraft_engine::BlockStyle::default()) {
+        if self.anchor_rows && (self.text != self.original || !self.rise.is_empty() || style != pdfcraft_engine::BlockStyle::default()) {
             style.anchor_rows = true;
             style.align = Some(l.align);
         }
-        if l.aligns != o.aligns || self.text != self.original || style != pdfcraft_engine::BlockStyle::default() {
+        if l.aligns != o.aligns || self.text != self.original || !self.rise.is_empty() || style != pdfcraft_engine::BlockStyle::default() {
             style.aligns = l.aligns.clone();
         }
-        if let Some(selection) = self.selection.filter(|s| !s.is_empty())
+        // With only a caret, a pending script stands for the selection: the character formatting goes to the raised
+        // runs, as it would with all of the text selected, and the spaces keep their own.
+        let selected = self.selection.filter(|s| !s.is_empty()).map(|s| selected_bytes(&self.text, &s));
+        if let Some(range) = selected.or_else(|| (!self.rise.is_empty()).then_some(0..self.text.len()))
             && (style.family.is_some()
                 || style.resource.is_some()
                 || style.size.is_some()
@@ -516,7 +547,7 @@ impl LineEditor {
                 || style.scale.is_some())
         {
             style.ranges.push(pdfcraft_engine::RangeStyle {
-                range: selected_bytes(&self.text, &selection),
+                range,
                 family: style.family.take(),
                 resource: style.resource.take(),
                 size: style.size.take(),
@@ -524,9 +555,91 @@ impl LineEditor {
                 underline: style.underline.take(),
                 char_spacing: style.char_spacing.take(),
                 scale: style.scale.take(),
+                rise: None,
             });
         }
+        // A raised or lowered selection takes the selection's other formatting with it: ranges
+        // may not overlap. A size picked too is the size the runs are raised or lowered from.
+        // `style.ranges` starts empty, so it holds at most the selection's range pushed above,
+        // and `pop` takes exactly that. The raised ranges skip spaces, so formatting picked in
+        // the same pass reaches only the raised runs, not the spaces between them.
+        if !self.rise.is_empty() {
+            let picked = style.ranges.pop();
+            let chosen = picked.as_ref().and_then(|p| p.size).or(style.size);
+            for rise in &self.rise {
+                let mut range = picked.clone().map_or_else(|| rise.clone(), |p| pdfcraft_engine::RangeStyle { range: rise.range.clone(), ..p });
+                (range.size, range.rise) = rise_at(chosen, rise);
+                style.ranges.push(range);
+            }
+        }
         style
+    }
+
+    /// The paragraph's text and the runs it keeps from the page, while it is open.
+    fn runs<'a>(&'a self, spans: &'a [(Range<usize>, usize)]) -> Option<pdfcraft_engine::text_script::Runs<'a>> {
+        let (_, lines) = self.source.as_ref()?;
+        let runs = pdfcraft_engine::text_script::Runs { text: &self.text, spans, lines, ratios: Default::default(), base_size: None };
+        Some(runs.with_base_size(self.picked_size()))
+    }
+
+    /// The size picked for the paragraph or its selection, which the raised runs are drawn from.
+    fn picked_size(&self) -> Option<f64> {
+        (self.size_chosen || self.look.size != self.look0.size).then_some(self.look.size)
+    }
+
+    /// The script the selection (all of the text without one) is raised or lowered in by text rise.
+    pub(crate) fn script(&self) -> Option<pdfcraft_engine::text_script::Script> {
+        let (block, _) = self.source.as_ref()?;
+        let spans = self.run_spans(block);
+        let selection = self.selection.filter(|s| !s.is_empty()).map(|s| selected_bytes(&self.text, &s));
+        self.runs(&spans)?.script(selection.as_ref())
+    }
+
+    /// The runs that draw the text in the box: the page's own map while the text is what the page
+    /// has, else the map of the typed text ([`pdfcraft_engine::TextBlock::edited_spans`], which
+    /// for a text over 4 MB is one span, tagged with the first line).
+    fn run_spans<'b>(&self, block: &'b pdfcraft_engine::TextBlock) -> std::borrow::Cow<'b, [(Range<usize>, usize)]> {
+        if self.text == block.editor_text {
+            std::borrow::Cow::Borrowed(block.spans.as_slice())
+        } else {
+            std::borrow::Cow::Owned(block.edited_spans(&self.text))
+        }
+    }
+
+    /// Whether Superscript or Subscript on the selection (all of the text without one) would draw
+    /// some run too small to read as raised or lowered.
+    pub(crate) fn script_too_small(&self, script: pdfcraft_engine::text_script::Script) -> bool {
+        let Some((block, _)) = self.source.as_ref() else { return false };
+        let spans = self.run_spans(block);
+        let selection = self.selection.filter(|s| !s.is_empty()).map(|s| selected_bytes(&self.text, &s));
+        self.runs(&spans).is_some_and(|runs| runs.too_small(selection.as_ref(), script))
+    }
+
+    /// Format text ▸ Superscript or Subscript on the selection, or all of the text without one:
+    /// the runs drawn smaller on a raised or lowered baseline, their characters unchanged, or back
+    /// on the baseline when they already are. Whether anything is to change.
+    pub(crate) fn toggle_rise(&mut self, script: pdfcraft_engine::text_script::Script) -> bool {
+        let Some((block, _)) = self.source.as_ref() else { return false };
+        let spans = self.run_spans(block);
+        let selection = self.selection.filter(|s| !s.is_empty()).map(|s| selected_bytes(&self.text, &s));
+        let rise = self.runs(&spans).map(|runs| runs.rise_ranges(selection.as_ref(), script)).unwrap_or_default();
+        let changed = !rise.is_empty();
+        self.rise = rise;
+        changed
+    }
+
+    /// The text or the selection changed: a pending Superscript or Subscript (chosen but not applied, or left by a
+    /// refused edit) named the old text's bytes or another selection's, so it is dropped.
+    pub(crate) fn drop_pending_rise(&mut self) {
+        self.rise.clear();
+    }
+
+    /// The editor moved the selection from `before` to `now`: a pending script was chosen for `before`.
+    pub(crate) fn follow_selection(&mut self, before: TextSelection, now: TextSelection) {
+        self.selection = Some(now);
+        if before != now {
+            self.drop_pending_rise();
+        }
     }
 
     /// An explicit size commit also normalizes a mixed selection to the displayed value.
@@ -569,11 +682,18 @@ impl LineEditor {
         self.family_chosen = false;
         self.look0 = self.look.clone();
         self.extras0 = self.extras;
+        self.rise.clear();
         self.original = self.text.clone();
         // The page now has this text: the box's history restarts, even when the format left the
         // text as it was, so a Redo from before can't put undone typing back on top of it.
         self.history.restart(self.typed());
         self.focus = true;
+    }
+
+    /// Check whether the editor's source still matches the paragraph at its original position.
+    pub(crate) fn matches_current_paragraph(&self, doc: &pdfcraft_engine::Document, page: usize) -> bool {
+        let Some((source, lines)) = &self.source else { return false };
+        doc.text_blocks(page).get(self.block) == Some(source) && doc.text_lines(page) == *lines
     }
 
     /// Adopt the rewritten paragraph's current geometry before the next overlay frame.
@@ -736,7 +856,7 @@ pub(crate) const FRAME_REACH: f32 = 8.0;
 /// paragraph drawn as a clipping path can't be rewritten or moved (#3447), so it gets no box: it
 /// is neither outlined, hit nor opened, rather than refused after the click (#4786).
 fn paragraph_box(xf: &PageXform, info: &DocInfo, page: usize, block: &pdfcraft_engine::TextBlock) -> Rect {
-    if block.clips {
+    if block.clips || block.text.trim().is_empty() {
         return Rect::NOTHING;
     }
     text_box(xf, info, page, block)
@@ -771,6 +891,34 @@ fn blocks_of(session: &PageSession, doc: &pdfcraft_engine::Document, page: usize
 /// [`blocks_of`], kept for the next call while the document is unchanged.
 fn page_blocks(session: &mut PageSession, doc: &pdfcraft_engine::Document, page: usize) -> Vec<pdfcraft_engine::TextBlock> {
     let blocks = blocks_of(session, doc, page);
+    if session.form_ink.get(&page).map(|(g,_)| *g) != Some(doc.edit_generation()) {
+        let mut ink = std::collections::HashMap::new();
+        let mut lines = None;
+        for (index, block) in blocks.iter().enumerate() {
+            if block.rotation.abs() > 0.01 || block.clips || !block.text.contains(['【','】','［','］','[',']','：']) {
+                continue;
+            }
+            let source = lines.get_or_insert_with(|| doc.text_lines(page));
+            let mut pieces: Vec<[f64; 4]> = Vec::new();
+            for &i in &block.lines {
+                let Some(line) = source.get(i) else { continue };
+                for &r in &line.ink {
+                    if let Some(last) = pieces.last_mut()
+                        && (r[1] - last[1]).abs() < block.size * 0.4
+                        && r[0] >= last[0] && r[0] - last[2] < block.size * 1.5
+                    {
+                        last[1] = last[1].min(r[1]);
+                        last[2] = last[2].max(r[2]);
+                        last[3] = last[3].max(r[3]);
+                    } else {
+                        pieces.push(r);
+                    }
+                }
+            }
+            if !pieces.is_empty() { ink.insert(index, pieces); }
+        }
+        session.form_ink.insert(page, (doc.edit_generation(), ink));
+    }
     session.edit_lines.insert(page, (doc.edit_generation(), blocks.clone()));
     blocks
 }
@@ -827,6 +975,7 @@ pub(crate) fn page_parts(
     let boxes: Vec<Rect> = blocks.iter().map(|l| paragraph_box(&xf, info, page, l)).collect();
     let upright = has_edges(info, page);
     let cursor = if open.is_some() { CursorIcon::Text } else { CursorIcon::Move };
+    let ink = session.form_ink.get(&page).filter(|(g,_)| *g == doc.edit_generation()).map(|(_, m)| m);
     boxes
         .iter()
         .enumerate()
@@ -835,6 +984,22 @@ pub(crate) fn page_parts(
             let reach = if adding_text { bounds } else { reach_of(&boxes, block, upright) }.intersect(placed.rect);
             if !reach.is_positive() {
                 return None;
+            }
+            if let Some(pieces) = ink.and_then(|m| m.get(&block)) {
+                // Trace each visible island and retrace its connector so the even-odd
+                // hit test leaves blank form slots available to the overlaid fields.
+                let mut points = Vec::new();
+                for piece in pieces {
+                    let r = xf.user_rect(info, page, piece.map(|v| v as f32)).expand(1.).intersect(placed.rect);
+                    if r.is_positive() {
+                        let start = points.first().copied().unwrap_or(r.min);
+                        points.extend([r.min, r.right_top(), r.max, r.left_bottom(), r.min, start]);
+                    }
+                }
+                if !points.is_empty() {
+                    return Some(PagePart::new(Owner::Paragraph { block }, page, HitShape::Polygon(points), PageLayer::Text)
+                        .stacked(u32::MAX - bounds.area().to_bits()).cursor(cursor));
+                }
             }
             let shape = if blocks[block].rotation.abs() > 0.01 {
                 HitShape::Polygon(crate::layer_edit::quad(&xf, info, page, &blocks[block]))
@@ -861,7 +1026,7 @@ pub(crate) fn page_parts(
                     egui::pos2(reach.left(), reach.bottom()),
                 ])
             };
-            Some(PagePart::new(Owner::Paragraph { block }, page, shape, PageLayer::Text).cursor(cursor))
+            Some(PagePart::new(Owner::Paragraph { block }, page, shape, PageLayer::Text).stacked(u32::MAX - bounds.area().to_bits()).cursor(cursor))
         })
         .collect()
 }
@@ -996,6 +1161,7 @@ fn open_editor(session: &mut PageSession, doc: &pdfcraft_engine::Document, page:
         size_chosen: false,
         extras: Extras::default(),
         extras0: Extras::default(),
+        rise: Vec::new(),
     });
 }
 
@@ -1038,7 +1204,16 @@ pub(crate) fn paragraph_controls(
         let boxes: Vec<Rect> = blocks.iter().map(|l| paragraph_box(&xf, &doc.info, page, l)).collect();
         open_waiting(session, doc, page, &blocks, &boxes, geo);
         let clip = xf.rect.intersect(geo.viewport);
-        outline_closed(ui, body, session, page, &boxes, clip);
+        let mut outlines = boxes.clone();
+        if let Some((_, ink)) = session.form_ink.get(&page) {
+            for (&block, pieces) in ink {
+                if let Some(rect) = outlines.get_mut(block) { *rect = Rect::NOTHING; }
+                if !session.line_editor.as_ref().is_some_and(|e| e.page == page && e.block == block) {
+                    outlines.extend(pieces.iter().map(|r| xf.user_rect(&doc.info, page, r.map(|v| v as f32)).expand(1.)));
+                }
+            }
+        }
+        outline_closed(ui, body, session, page, &outlines, clip);
         let masks: Vec<Rect> = blocks.iter().filter(|l| l.clips).map(|l| text_box(&xf, &doc.info, page, l)).filter(|m| m.is_positive()).collect();
         outline_masks(ui, body, page, &masks, clip, hovered.is_some_and(|(p, _)| p == page));
         draw_move(ui, body, session, page, &boxes, press);
@@ -1100,7 +1275,7 @@ fn open_waiting(
         && !open_here
         && let Some(xf) = session.page_xform(page, geo)
         && let at = user_to_screen(&xf, &doc.info, page, x, y)
-        && let Some(block) = boxes.iter().rposition(|b| b.contains(at))
+        && let Some(block) = boxes.iter().enumerate().rev().filter(|(_, b)| b.contains(at)).min_by(|a,b| a.1.area().total_cmp(&b.1.area())).map(|(i,_)| i)
     {
         open_editor(session, doc, page, block, geo);
     }
@@ -1195,7 +1370,7 @@ fn width_frame(
     let output = TransformBox::text_frame(tl!("Width").to_string(), Bind::given(state), start)
         .id(width_frame_id(ui, page, block))
         .rules(rules)
-        .round_handles(true)
+        .look(BoxLook::Document)
         .show_at(ui, body.rect);
     if output.clicked.is_some_and(|(_, point)| b.contains(body.view.to_screen(point))) {
         *clicked = Some(block);
@@ -1284,12 +1459,10 @@ impl ParagraphHost<'_> {
 
     /// The cursor at char `offset` on laid-out line `line`: at a soft wrap the offset ends one line
     /// and starts the next.
-    fn cursor(&mut self, offset: usize, line: Option<usize>) -> egui::text::CCursor {
+    fn cursor(&mut self, offset: usize, line: usize) -> egui::text::CCursor {
         let galley = self.galley();
         let mut cursor = cursor_at(offset);
-        if let Some(line) = line
-            && galley.layout_from_cursor(cursor).row != line
-        {
+        if galley.layout_from_cursor(cursor).row != line {
             cursor.prefer_next_row = true;
         }
         cursor
@@ -1317,7 +1490,7 @@ impl TextEditorHost for ParagraphHost<'_> {
         &self.ed.text
     }
 
-    fn replace(&mut self, range: Range<usize>, text: &str, kind: EditKind) -> Option<usize> {
+    fn replace(&mut self, range: Range<usize>, text: &str, kind: EditKind) -> Option<TextReplacement> {
         let before = self.ed.text.clone();
         let bytes = byte_of(&before, range.start)..byte_of(&before, range.end);
         let mut runs = DraftRuns::default();
@@ -1333,6 +1506,7 @@ impl TextEditorHost for ParagraphHost<'_> {
             runs.replace(&before, bytes.clone(), text);
         }
         self.ed.text.replace_range(bytes, text);
+        self.ed.drop_pending_rise();
         let caret = range.start + text.chars().count();
         // Rows aligned on their own keep their alignment; the caret, at the edit's end, says which of
         // two same rows changed.
@@ -1345,7 +1519,7 @@ impl TextEditorHost for ParagraphHost<'_> {
         now.runs = runs;
         self.ed.history.record(kind, now);
         self.galley = None;
-        Some(text.chars().count())
+        Some(TextReplacement::new(range.start..caret, TextSelection::caret_at(caret)))
     }
 
     fn hit(&mut self, at: Point) -> (usize, usize) {
@@ -1354,7 +1528,8 @@ impl TextEditorHost for ParagraphHost<'_> {
         (cursor.index.0, galley.layout_from_cursor(cursor).row)
     }
 
-    fn caret(&mut self, offset: usize, line: Option<usize>) -> Option<CaretLine> {
+    fn caret(&mut self, offset: usize, affinity: CaretAffinity) -> Option<CaretLine> {
+        let line = caret_rows::row_at(&row_ranges(&self.galley()), offset, affinity);
         let cursor = self.cursor(offset, line);
         let rect = self.galley().pos_from_cursor(cursor);
         Some(CaretLine::new(self.to_doc(rect.left_top().to_vec2()), self.to_doc(rect.left_bottom().to_vec2())))
@@ -1394,21 +1569,23 @@ impl TextEditorHost for ParagraphHost<'_> {
         row_ranges(&galley).get(line).cloned().unwrap_or(0..0)
     }
 
-    fn line_step(&mut self, offset: usize, lines: i32) -> usize {
+    fn line_step(&mut self, offset: usize, affinity: CaretAffinity, lines: i32) -> (usize, CaretAffinity) {
         let galley = self.galley();
         let ranges = row_ranges(&galley);
-        let row = galley.layout_from_cursor(cursor_at(offset)).row;
+        let row = caret_rows::row_at(&ranges, offset, affinity);
         let target = (row as i64 + i64::from(lines)).clamp(0, ranges.len().saturating_sub(1) as i64) as usize;
-        let (Some(placed), Some(range)) = (galley.rows.get(target), ranges.get(target)) else { return offset };
-        let x = galley.pos_from_cursor(cursor_at(offset)).min.x;
+        let (Some(placed), Some(range)) = (galley.rows.get(target), ranges.get(target)) else { return (offset, affinity) };
+        let x = galley.pos_from_cursor(self.cursor(offset, row)).min.x;
         let at = galley.cursor_from_pos(vec2(x, placed.pos.y + placed.row.size.y / 2.0)).index.0;
-        at.clamp(range.start, range.end)
+        let at = at.clamp(range.start, range.end);
+        (at, caret_rows::affinity_on(&ranges, at, target))
     }
 
-    fn line_edge(&mut self, offset: usize, end: bool) -> usize {
-        let galley = self.galley();
-        let row = galley.layout_from_cursor(cursor_at(offset)).row;
-        row_ranges(&galley).get(row).map_or(offset, |range| if end { range.end } else { range.start })
+    fn line_edge(&mut self, offset: usize, affinity: CaretAffinity, end: bool) -> (usize, CaretAffinity) {
+        let ranges = row_ranges(&self.galley());
+        let row = caret_rows::row_at(&ranges, offset, affinity);
+        let at = ranges.get(row).map_or(offset, |range| if end { range.end } else { range.start });
+        (at, caret_rows::affinity_on(&ranges, at, row))
     }
 }
 
@@ -1465,6 +1642,7 @@ fn editor_session(
     }
     let len = ed.text.chars().count();
     let mut selection = ed.selection.map_or_else(|| TextSelection::caret_at(len), |s| TextSelection::new(s.anchor.min(len), s.caret.min(len)));
+    let selection_before = selection;
     let origin = ed.rect.min;
     // An editor opened in this pass takes the keys at once. The press that opened it may lie in the
     // paragraph's reach outside the editor, where the editor sees a click away: it doesn't apply it.
@@ -1478,7 +1656,7 @@ fn editor_session(
         let output = if fresh { editor.request_focus(FocusRequest::Take) } else { editor }.show_at(ui, editor_rect);
         (output, host.galley())
     };
-    ed.selection = Some(selection);
+    ed.follow_selection(selection_before, selection);
     if ed.has_changes() {
         ParagraphText::new(origin, Arc::clone(&galley), text_color).show_at(ui, page_clip);
         if ed.look.bold && ed.text.chars().any(|c| ('一'..='鿿').contains(&c)) {
@@ -1739,9 +1917,172 @@ mod tests {
             size_chosen: false,
             extras: Extras::default(),
             extras0: Extras::default(),
+            rise: Vec::new(),
             history: TypingHistory::new(Typed::of(block.text.clone(), None, vec![None, None])),
         };
         (app, ed)
+    }
+
+    /// A size picked with Superscript is the size the run is raised from: the run is the picked
+    /// size times the size ratio and raised by the rise share of the picked size, not worked out
+    /// from the size the paragraph had.
+    #[test]
+    fn a_size_picked_with_superscript_is_the_size_it_is_raised_from() {
+        let (app, mut ed) = preview_app();
+        let doc = app.session.get(app.views[0].id).unwrap();
+        ed.source = Some((doc.text_blocks(0).remove(0), doc.text_lines(0)));
+        ed.selection = Some(TextSelection::new(0, 7));
+        assert!(ed.toggle_rise(pdfcraft_engine::text_script::Script::Super));
+        ed.choose_size(20.0);
+        let ranges = ed.style().ranges;
+        assert!(!ranges.is_empty());
+        let ratios = pdfcraft_engine::text_script::ScriptRatios::default();
+        for r in &ranges {
+            let (size, rise) = (r.size.unwrap_or_default(), r.rise.unwrap_or_default());
+            assert!(size < 20.0 && rise > 0.0, "smaller than the picked size and raised: {ranges:?}");
+            assert!((size - 20.0 * ratios.size).abs() < 1e-9 && (rise - 20.0 * ratios.superscript_rise).abs() < 1e-9, "{ranges:?}");
+        }
+    }
+
+    /// Superscript alone rewrites the paragraph, so the rows' own alignments go with it: the
+    /// raised run is narrower, and a row it reaches would lose its alignment otherwise.
+    #[test]
+    fn a_pending_script_sends_the_rows_alignments() {
+        let (app, mut ed) = preview_app();
+        let doc = app.session.get(app.views[0].id).unwrap();
+        ed.source = Some((doc.text_blocks(0).remove(0), doc.text_lines(0)));
+        ed.selection = Some(TextSelection::new(0, 7));
+        ed.look.aligns = vec![Some(pdfcraft_engine::TextAlign::Center), Some(pdfcraft_engine::TextAlign::Right)];
+        ed.look0.aligns = ed.look.aligns.clone();
+        assert!(ed.style().aligns.is_empty(), "nothing is sent for no change");
+        assert!(ed.toggle_rise(pdfcraft_engine::text_script::Script::Super));
+        assert_eq!(ed.style().aligns, ed.look.aligns);
+    }
+
+    /// With the text as the page has it, the runs come from the page's own map, whatever its size.
+    #[test]
+    fn the_runs_of_untyped_text_are_the_pages_own() {
+        let (app, mut ed) = preview_app();
+        let doc = app.session.get(app.views[0].id).unwrap();
+        let block = doc.text_blocks(0).remove(0);
+        ed.text = block.editor_text.clone();
+        assert_eq!(ed.run_spans(&block).as_ref(), block.spans.as_slice());
+        ed.text.push('x');
+        assert_eq!(ed.run_spans(&block).as_ref(), block.edited_spans(&ed.text).as_slice());
+    }
+
+    /// Superscript on text too small to read as raised changes nothing, and says why.
+    #[test]
+    fn a_script_on_text_too_small_to_raise_is_reported_as_too_small() {
+        let (app, mut ed) = preview_app();
+        let doc = app.session.get(app.views[0].id).unwrap();
+        let mut lines = doc.text_lines(0);
+        lines.iter_mut().for_each(|l| l.size = 0.0000001);
+        ed.source = Some((doc.text_blocks(0).remove(0), lines));
+        ed.selection = Some(TextSelection::new(0, 7));
+        let script = pdfcraft_engine::text_script::Script::Super;
+        assert!(!ed.toggle_rise(script));
+        assert!(ed.script_too_small(script));
+        ed.choose_size(12.0);
+        assert!(!ed.script_too_small(script));
+    }
+
+    /// Text drawn too small to raise can be raised once a size it can be raised from is picked.
+    #[test]
+    fn a_picked_size_decides_whether_the_text_is_too_small_to_raise() {
+        let (app, mut ed) = preview_app();
+        let doc = app.session.get(app.views[0].id).unwrap();
+        let mut lines = doc.text_lines(0);
+        lines.iter_mut().for_each(|l| l.size = 0.0000001);
+        ed.source = Some((doc.text_blocks(0).remove(0), lines));
+        ed.selection = Some(TextSelection::new(0, 7));
+        assert!(!ed.toggle_rise(pdfcraft_engine::text_script::Script::Super), "too small as it is drawn");
+        ed.choose_size(12.0);
+        assert!(ed.toggle_rise(pdfcraft_engine::text_script::Script::Super), "not too small at the picked size");
+    }
+
+    /// With only a caret, a size picked after Superscript reaches the raised words but not the
+    /// spaces between them, as with all of the text selected.
+    #[test]
+    fn a_size_picked_after_a_caret_only_superscript_leaves_the_spaces_alone() {
+        let (app, mut ed) = preview_app();
+        let doc = app.session.get(app.views[0].id).unwrap();
+        ed.source = Some((doc.text_blocks(0).remove(0), doc.text_lines(0)));
+        ed.selection = None;
+        assert!(ed.toggle_rise(pdfcraft_engine::text_script::Script::Super));
+        ed.choose_size(20.0);
+        let style = ed.style();
+        assert_eq!(style.size, None, "no paragraph-wide size reaches the space");
+        let covered: Vec<&str> = style.ranges.iter().map(|r| &ed.text[r.range.clone()]).collect();
+        assert_eq!(covered, ["Preview", "text"], "{:?}", style.ranges);
+        let picked = 20.0 * pdfcraft_engine::text_script::ScriptRatios::default().size;
+        assert!(style.ranges.iter().all(|r| r.size.is_some_and(|s| s < 20.0 && (s - picked).abs() < 1e-9)), "{:?}", style.ranges);
+    }
+
+    /// A pending Superscript is a change to apply, and once applied it is no longer pending: the
+    /// next apply has nothing to raise again.
+    #[test]
+    fn a_pending_script_is_a_change_until_it_is_applied() {
+        let (app, mut ed) = preview_app();
+        let doc = app.session.get(app.views[0].id).unwrap();
+        ed.source = Some((doc.text_blocks(0).remove(0), doc.text_lines(0)));
+        ed.selection = Some(TextSelection::new(0, 7));
+        assert!(!ed.changes_with(&ed.text.clone()));
+        assert!(ed.toggle_rise(pdfcraft_engine::text_script::Script::Super));
+        assert!(ed.changes_with(&ed.text.clone()), "a pending script is a change");
+        ed.applied();
+        assert!(!ed.changes_with(&ed.text.clone()), "applied, nothing is pending");
+        assert!(ed.style().ranges.is_empty(), "{:?}", ed.style().ranges);
+    }
+
+    /// A script a refused edit left pending names bytes of the old text: typing, Undo and Redo
+    /// drop it, so the new text can be applied.
+    #[test]
+    fn changing_the_text_drops_a_pending_script() {
+        let (mut app, mut ed) = preview_app();
+        let doc = app.session.get(app.views[0].id).unwrap();
+        ed.source = Some((doc.text_blocks(0).remove(0), doc.text_lines(0)));
+        let raise = |ed: &mut LineEditor| {
+            ed.selection = None;
+            assert!(ed.toggle_rise(pdfcraft_engine::text_script::Script::Super));
+        };
+        raise(&mut ed);
+        let ctx = egui::Context::default();
+        let faces = BTreeMap::new();
+        let view = CanvasView::new(Rect::NOTHING, Point::ORIGIN, 1.0);
+        let mut host = ParagraphHost { ctx: &ctx, ed: &mut ed, faces: &faces, view, scale: 1.0, width: 400.0, origin: Pos2::ZERO, galley: None };
+        host.replace(0..8, "", EditKind::Deleted);
+        assert_eq!(ed.text, "text");
+        assert!(ed.rise.is_empty(), "typing: {:?}", ed.rise);
+
+        raise(&mut ed);
+        app.views[0].session.line_editor = Some(ed);
+        app.undo(&ctx);
+        let ed = app.views[0].session.line_editor.as_mut().unwrap();
+        assert_eq!(ed.text, "Preview text");
+        assert!(ed.rise.is_empty(), "Undo: {:?}", ed.rise);
+
+        raise(ed);
+        app.redo(&ctx);
+        let ed = app.views[0].session.line_editor.as_ref().unwrap();
+        assert_eq!(ed.text, "text");
+        assert!(ed.rise.is_empty(), "Redo: {:?}", ed.rise);
+    }
+
+    /// A script a refused edit left pending belongs to the selection it was chosen for: moving the
+    /// selection drops it, so a later format change cannot reach the old selection's text.
+    #[test]
+    fn moving_the_selection_drops_a_pending_script() {
+        let (app, mut ed) = preview_app();
+        let doc = app.session.get(app.views[0].id).unwrap();
+        ed.source = Some((doc.text_blocks(0).remove(0), doc.text_lines(0)));
+        let first = TextSelection::new(0, 2);
+        ed.selection = Some(first);
+        assert!(ed.toggle_rise(pdfcraft_engine::text_script::Script::Super));
+        ed.follow_selection(first, first);
+        assert!(!ed.rise.is_empty(), "the same selection keeps it");
+        ed.follow_selection(first, TextSelection::new(3, 5));
+        assert!(ed.rise.is_empty(), "{:?}", ed.rise);
     }
 
     #[test]
@@ -1942,6 +2283,49 @@ mod tests {
         ctx.end_pass().textures_delta.clear();
     }
 
+    /// #9469: the document faces are one registry for every open document, so a face is found by
+    /// its key. Two documents' `F1` programs of one length are not one face: the second document's
+    /// editor drew the first one's glyphs, though its save keeps its own program.
+    #[test]
+    fn a_source_face_is_keyed_by_its_program_not_its_length() {
+        let key = |bytes: &[u8]| source_face_keys([("Calibri", "F1", bytes)]).remove(0).key;
+        let (first, second) = (b"first program".as_slice(), b"other program".as_slice());
+        assert_eq!(first.len(), second.len());
+        assert_ne!(key(first), key(second), "each document's program is its own face");
+        // The same program is the same face, so a document opened again finds it loaded.
+        let reopened = first.to_vec();
+        assert_eq!(key(first), key(&reopened));
+        // A subset chains the page's other subsets of its face: one chained to another face is another face.
+        let chained = |name: &'static str, sibling: &'static [u8]| source_face_keys([("Calibri", "F1", first), ("Calibri", name, sibling)]);
+        assert_ne!(chained("F2", first).remove(0).key, chained("F2", second).remove(0).key, "the glyphs it chains to differ");
+        assert_ne!(chained("F2", second).remove(0).key, chained("F7", second).remove(0).key, "it chains to another face");
+        // The chain is the keys its key was made from.
+        let page = chained("F7", second);
+        assert_eq!(page[0].chain, [page[1].key.clone()]);
+        assert_eq!(page[1].chain, [page[0].key.clone()]);
+    }
+
+    /// A face found by its key keeps the chain it was loaded with, so one key must always mean one
+    /// chain. Two pages list the same three subsets in another order: a face the second page shares
+    /// with the first must chain to the same keys, or it waits on a sibling the second page never loads.
+    #[test]
+    fn subsets_listed_in_another_order_share_a_face_only_with_its_chain() {
+        let (a, b, c) = (b"first program".as_slice(), b"other program".as_slice(), b"third program".as_slice());
+        let page = |order: [(&'static str, &'static [u8]); 3]| source_face_keys(order.map(|(resource, bytes)| ("Calibri", resource, bytes)));
+        let first = page([("F1", a), ("F2", b), ("F3", c)]);
+        let second = page([("F2", b), ("F1", a), ("F3", c)]);
+        for one in &first {
+            for other in second.iter().filter(|other| other.key == one.key) {
+                assert_eq!(one.chain, other.chain, "{} is one face with one chain", one.key);
+            }
+        }
+        // The page's own order is the chain's: a character two subsets have comes from the first.
+        assert_eq!(first[0].chain, [first[1].key.clone(), first[2].key.clone()]);
+        // The same page again finds its faces loaded.
+        let again = page([("F1", a), ("F2", b), ("F3", c)]);
+        assert!(first.iter().zip(&again).all(|(one, other)| one.key == other.key && one.chain == other.chain));
+    }
+
     #[test]
     fn pale_text_is_edited_on_a_dark_box() {
         // #913: white text from a coloured banner was typed onto a white box and vanished.
@@ -2000,6 +2384,7 @@ mod tests {
             look0: pdfcraft_engine::AddedText::default(),
             extras: Extras { line_spacing: 1.33, underline: true, ..Default::default() },
             extras0: Extras::default(),
+            rise: Vec::new(),
             history: TypingHistory::new(Typed::of("Paragraph text".into(), None, Vec::new())),
         };
         let style = ed.style();

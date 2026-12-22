@@ -1,10 +1,4 @@
-//! Preferences ▸ Interface size: how large the interface is drawn. `Auto` keeps the display's own
-//! scale and adds the desktop's text scaling (GNOME's "Large Text" or text scaling factor, which
-//! the desktop app reads at launch), so PdfCraft's labels match the other apps' instead of staying
-//! small and showing their pixels on a 1× display. A chosen size is absolute, as PhotoCraft's
-//! Interface ▸ UI Scale is: "100%" is one screen pixel per point whatever scale the display
-//! reports, so a system that reports 200% on a 1080p screen doesn't make "100%" draw at 200%.
-//!
+//! Manual UI percentages are relative to the native display scale. Auto also follows OS text scaling.
 //! The scale is egui's zoom factor: `pixels_per_point` grows with it, so page rasters, which are
 //! rendered at `pixels_per_point` (`canvas::render_scale`), stay one texel per screen pixel.
 
@@ -23,11 +17,11 @@ pub fn valid(factor: f64) -> Option<f32> {
 }
 
 /// egui's zoom factor on a display whose own scale is `native`: the system's text scale for
-/// `Auto` (`None`), or the chosen size with the display's scale divided back out.
-pub fn zoom(preference: Option<f32>, system: f32, native: f32) -> f32 {
+/// `Auto` (`None`), or the chosen size relative to the display scale.
+pub fn zoom(preference: Option<f32>, system: f32, _native: f32) -> f32 {
     match preference {
         None => valid(f64::from(system)).unwrap_or(1.0),
-        Some(size) => size / usable(native),
+        Some(size) => size,
     }
 }
 
@@ -71,12 +65,12 @@ mod tests {
     }
 
     #[test]
-    fn a_chosen_size_is_absolute_whatever_the_display_reports() {
+    fn manual_zoom_multiplies_the_display_scale() {
         for native in [1.0, 1.25, 2.0, 3.0] {
-            assert_eq!(drawn(Some(1.0), 1.25, native), 1.0, "100% on a {native}× display");
-            assert_eq!(drawn(Some(1.5), 1.0, native), 1.5, "150% on a {native}× display");
+            assert_eq!(drawn(Some(1.0), 1.25, native), native, "100% on a {native}× display");
+            assert_eq!(drawn(Some(1.5), 1.0, native), native * 1.5, "150% on a {native}× display");
         }
-        assert_eq!(zoom(Some(1.0), 1.0, 2.0), 0.5);
+        assert_eq!(zoom(Some(1.0), 1.0, 2.0), 1.0);
         for native in [f32::NAN, f32::INFINITY, 0.0, -2.0] {
             assert_eq!(drawn(Some(1.25), 1.0, native), 1.25, "{native}");
         }
@@ -109,16 +103,16 @@ mod tests {
         assert_eq!(ctx.pixels_per_point(), 2.5, "Auto follows the display's scale and the system's text scale");
         h.state_mut().set_option(&ctx, "ui-scale", "100%").expect("a valid size");
         h.run_steps(3);
-        assert_eq!(h.ctx.pixels_per_point(), 1.0, "100% is one screen pixel per point");
+        assert_eq!(h.ctx.pixels_per_point(), 2.0, "100% follows native scale");
         h.state_mut().set_option(&ctx, "ui-scale", "150%").expect("a valid size");
         h.run_steps(3);
-        assert_eq!(h.ctx.pixels_per_point(), 1.5);
+        assert_eq!(h.ctx.pixels_per_point(), 3.0);
         assert!(h.state_mut().set_option(&ctx, "ui-scale", "5000").is_err());
         // The chosen size survives a restart; a hostile one in the settings follows the system.
         let saved = h.state().settings_snapshot();
         h.state_mut().apply_settings(&saved);
         h.run_steps(3);
-        assert_eq!(h.ctx.pixels_per_point(), 1.5, "the saved size is restored");
+        assert_eq!(h.ctx.pixels_per_point(), 3.0, "the saved size is restored");
         h.state_mut().apply_settings(&crate::app::settings::import_json(r#"{"ui_scale":1e30}"#).0);
         h.run_steps(3);
         assert_eq!(h.ctx.pixels_per_point(), 2.5, "a hostile saved size is no choice");

@@ -11,6 +11,7 @@ use craft::ui::runtime::windows::{WindowHit, WindowHost};
 use craft::ui::runtime::{cursor, pointer};
 use craft::ui::shell::{AppShell, Slot, TitleBar};
 use craft::ui::style::Variant;
+use craft::ui::style::SurfaceKind;
 
 use crate::panes::Place;
 use crate::{PdfCraftApp, side_panels};
@@ -46,21 +47,28 @@ pub(crate) fn shell(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         // macOS with a right-to-left system language puts the traffic lights at the right: the title bar mirrors
         // with them, Home beside the lights and the tabs reading from the right (production 4448ee940).
         .title_follows_lights(true)
-        .title_bar(|ui, _, app: &mut PdfCraftApp| title_bar(app, ui))
-        .top(Slot::new("modes").visible(modes_visible), |ui, _, app: &mut PdfCraftApp| mode_bar::show(app, ui))
-        .top(Slot::new("view-rail-top").visible(controls_bar), |ui, _, app: &mut PdfCraftApp| {
-            // A narrow window scrolls the row sideways, so every control stays reachable.
-            egui::ScrollArea::horizontal().id_salt("view-rail-top").auto_shrink([false, true]).show(ui, |ui| {
-                ui.horizontal(|ui| view_rail::show_top(app, ui));
-            });
-        })
+        .title_bar(|_| None, |ui, _, app: &mut PdfCraftApp| title_bar(app, ui))
+        .top(Slot::new("modes").visible(modes_visible), |_| None, |ui, _, app: &mut PdfCraftApp| mode_bar::show(app, ui))
+        .top(
+            Slot::new("view-rail-top").visible(controls_bar),
+            |_| None,
+            |ui, _, app: &mut PdfCraftApp| {
+                // A narrow window scrolls the row sideways, so every control stays reachable.
+                egui::ScrollArea::horizontal().id_salt("view-rail-top").auto_shrink([false, true]).show(ui, |ui| {
+                    ui.horizontal(|ui| view_rail::show_top(app, ui));
+                });
+            },
+        )
         .start(
             Slot::new("view-rail-start").visible(fallback_rail && app.rail_side == craft::behavior::DockSide::Start),
-            |ui, _, app: &mut PdfCraftApp| view_rail::show(app, ui),
+            |_| None,
+            |ui, _, app: &mut PdfCraftApp| view_rail::show(app, ui, ui.available_height()),
         )
-        .end(Slot::new("view-rail").visible(fallback_rail && app.rail_side == craft::behavior::DockSide::End), |ui, _, app: &mut PdfCraftApp| {
-            view_rail::show(app, ui)
-        })
+        .end(
+            Slot::new("view-rail").visible(fallback_rail && app.rail_side == craft::behavior::DockSide::End),
+            |_| None,
+            |ui, _, app: &mut PdfCraftApp| view_rail::show(app, ui, ui.available_height()),
+        )
         .body(|ui, _, app: &mut PdfCraftApp| window_body(app, ui))
         .show(ui, app);
     // PLAN: assumed `set_screen_mode(&mut self, ScreenMode)` (pdf-shell-w8)
@@ -171,10 +179,10 @@ fn quick_settings(ui: &mut egui::Ui, zh: bool, theme: ModeChoice, scale: Option<
     }
     let system = craft::ui::runtime::env::system_text_scale(ui.ctx()).unwrap_or(1.0);
     let native = ui.ctx().native_pixels_per_point().unwrap_or(1.0);
-    let current = ui_scale::percent(ui_scale::drawn(scale, system, native));
+    let current = ui_scale::percent(ui_scale::zoom(scale, system, native));
     let title = if zh { "界面缩放" } else { "Interface size" };
     let shown = Button::new(format!("{current}%")).icon(IconId::new("zoom_in")).variant(Variant::GHOST).tooltip(title).show(ui);
-    let auto = ui_scale::percent(ui_scale::drawn(None, system, native));
+    let auto = ui_scale::percent(ui_scale::zoom(None, system, native));
     let mut sizes = vec![Entry::new(0u16, format!("{} ({auto}%)", tl!("Automatic")))];
     for p in ui_scale::PRESETS {
         let mark = if scale.is_some() && current == u32::from(p) { "✓ " } else { "" };
@@ -192,13 +200,14 @@ fn title_bar(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let (theme, scale) = (app.theme_preference, app.ui_scale);
     let mut choice = None;
     let out = TitleBar::new()
+        .surface(SurfaceKind::Background)
         .trailing(|ui, _| {
             if let Some(value) = quick_settings(ui, zh, theme, scale) {
                 choice = Some(value);
             }
         })
         .show(ui, |ui, _| {
-            let home = app.active.is_none() && !app.combine_showing();
+
             // AppKit traffic lights keep their native size even when UI zoom is below 100%.
             #[cfg(target_os = "macos")]
             {
@@ -207,7 +216,7 @@ fn title_bar(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                 let gap = safe_edge - ui.cursor().left();
                 if gap > 0. { ui.add_space(gap); }
             }
-            let home_button = IconButton::new(IconId::new(HOME_ICON)).label(tl!("Home")).selected(home).show(ui);
+            let home_button = IconButton::new(IconId::new(HOME_ICON)).label(tl!("Home")).show(ui);
             if home_button.clicked() {
                 #[cfg(not(target_arch = "wasm32"))]
                 crate::home::desk::reset(ui.ctx());

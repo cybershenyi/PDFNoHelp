@@ -450,6 +450,8 @@ impl Session {
     pub fn mark_signed(&mut self, id: DocId, bytes: Arc<Vec<u8>>, path: Option<String>) -> Result<(), EditError> {
         self.mark_saved(id, bytes, path)?;
         let doc = self.doc_mut(id)?;
+        // A signature fixes the pages: a recognition that started before it must not add its words after it.
+        doc.content_generation += 1;
         if let Some(e) = doc.editor.as_mut() {
             e.undo.clear();
             e.redo.clear();
@@ -765,6 +767,42 @@ impl Session {
             _ => true,
         } {
             return Err(fail("导出元数据核对失败，未写入文件。".into()));
+        }
+        Ok(bytes)
+    }
+}
+
+impl Session {
+    /// Build a separate unsigned copy, never changing the active revision or its undo history.
+    pub fn unsigned_copy(&self, id: DocId) -> Result<Arc<Vec<u8>>, EditError> {
+        use pdfcraft_cos::Document as Cos;
+        let doc = self.get(id).ok_or(EditError::NoDocument)?;
+        let signed: Vec<_> = doc.signatures.iter().filter(|s| s.signed).collect();
+        if signed.is_empty() || !doc.allows_modification() || !doc.allows_page_extraction()
+            || signed.iter().any(|s| s.certify.is_some() || s.read_only)
+        {
+            return Err(EditError::Write("请检查文档权限、签名锁定或认证限制。".into()));
+        }
+        let editor = doc.editor.as_ref().ok_or(EditError::NoDocument)?;
+        let mut copy = writable(&editor.cos)?.into_owned();
+        if copy.encryption_changed() {
+            return Err(EditError::Write("请先保存加密设置更改。".into()));
+        }
+        let fields = pdfcraft_forms::fields(&copy);
+        for sig in signed {
+            let mut found = fields.iter().filter(|f| f.kind == pdfcraft_forms::FieldKind::Signature && f.name == sig.field);
+            let Some(field) = found.next() else { return Err(EditError::Signed) };
+            if found.next().is_some() { return Err(EditError::Signed); }
+            pdfcraft_forms::delete_field_object(&mut copy, field.obj).map_err(|e| EditError::Write(e.to_string()))?;
+        }
+        let bytes = Arc::new(guard(|| write_full(&copy, &SaveOptions::default())).map_err(EditError::Write)?
+            .map_err(|e| EditError::Write(e.to_string()))?);
+        let out = Cos::open_with_password(bytes.clone(), editor.keys.reopen.as_deref()).map_err(|e| EditError::Reopen(e.to_string()))?;
+        if out.permissions() != copy.permissions() || out.security().is_some() != copy.security().is_some()
+            || pdfcraft_organize::page_count(&out)? != doc.info.pages.len()
+            || pdfcraft_sign::pdf::list_cached(&out, &bytes, &doc.trust, &doc.sig_cache).iter().any(|s| s.signed)
+        {
+            return Err(EditError::Write("未签名副本校验失败，未写入文件。".into()));
         }
         Ok(bytes)
     }
