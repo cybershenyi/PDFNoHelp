@@ -279,9 +279,27 @@ pub(super) fn show(app: &mut PdfCraftApp, ctx: &egui::Context, open: bool, quick
                         }
                         state.saved = Some(cfg);
                     }
-                    app.notify(format!("{} {}", tr("已导出至", "Exported to"), file.display()));
+
                     if fast {
-                        state.flight = Some(Flight { start: ctx.input(|i| i.time), tex: thumbnail(app, ctx, id, index) });
+                        let image = thumbnail(app, id, index);
+                        #[cfg(target_os = "macos")]
+                        let shown = pdfcraft_export_panel::show(
+                            &file,
+                            image.as_ref().map(|img| bytemuck::cast_slice(&img.pixels)),
+                            image.as_ref().map_or(0, |img| img.size[0]),
+                            image.as_ref().map_or(0, |img| img.size[1]),
+                            ctx.global_style().visuals.dark_mode,
+                            crate::i18n::current().code().starts_with("zh"),
+                        );
+                        #[cfg(not(target_os = "macos"))]
+                        let shown = false;
+                        state.flight = (!shown).then(|| Flight {
+                            start: ctx.input(|i| i.time),
+                            tex: image.map(|img| ctx.load_texture("quick-copy", img, Default::default())),
+                        });
+                    }
+                    if !fast || state.flight.is_some() {
+                        app.notify(format!("{} {}", tr("已导出至", "Exported to"), file.display()));
                     }
                 }
                 Err(msg) => {
@@ -298,13 +316,13 @@ pub(super) fn show(app: &mut PdfCraftApp, ctx: &egui::Context, open: bool, quick
     }
     if let Some(f) = &state.flight {
         let t = (ctx.input(|i| i.time) - f.start) as f32;
-        if t < 1.5 {
+        if t < 12. {
             let screen = ctx.content_rect();
             let progress = ((t - 0.14) / 0.52).clamp(0., 1.);
             let k = progress * progress * (3. - 2. * progress);
-            let mut center = screen.center().lerp(screen.right_top() + egui::vec2(-66., 120.), k);
-            center.y -= 26. * (t / 0.14).min(1.) * (1. - k) + 3. * (t * 9.).sin();
-            let size = egui::vec2(112., 150.) * (1. - 0.62 * k);
+            let mut center = screen.center().lerp(screen.right_top() + egui::vec2(-100., 192.), k);
+            center.y -= 26. * (t / 0.14).min(1.) * (1. - k);
+            let size = egui::vec2(142., 184.);
             let rect = egui::Rect::from_center_size(center, size);
             let paint = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, slot()));
             paint.rect_filled(rect.expand(3.), 4., egui::Color32::from_black_alpha(45));
@@ -321,19 +339,23 @@ pub(super) fn show(app: &mut PdfCraftApp, ctx: &egui::Context, open: bool, quick
             } else {
                 paint.text(center, egui::Align2::CENTER_CENTER, "PDF", egui::FontId::proportional(14.), egui::Color32::RED);
             }
-            ctx.request_repaint();
+            if k < 1. {
+                ctx.request_repaint();
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_secs_f32(12. - t));
+            }
         } else {
             state.flight = None;
         }
     }
     ctx.data_mut(|m| m.insert_temp(slot(), state));
 }
-fn thumbnail(app: &PdfCraftApp, ctx: &egui::Context, id: DocId, index: usize) -> Option<egui::TextureHandle> {
+fn thumbnail(app: &PdfCraftApp, id: DocId, index: usize) -> Option<egui::ColorImage> {
     use pdfcraft_render::{PageRenderer, RenderRequest, RequestKind};
     let doc = app.session.get(id)?;
     let page = app.views.get(index)?.current();
     let p = doc.info.pages.get(page)?;
-    let scale = 240. / p.width.max(p.height).max(1.);
+    let scale = 360. / p.width.max(p.height).max(1.);
     let out = PageRenderer::new(doc.display.clone(), app.session.render_config(id).unwrap_or_default().on_screen()).render(RenderRequest {
         page,
         scale,
@@ -345,7 +367,7 @@ fn thumbnail(app: &PdfCraftApp, ctx: &egui::Context, id: DocId, index: usize) ->
     if out.error.is_some() || out.width == 0 || out.height == 0 {
         return None;
     }
-    Some(ctx.load_texture("quick-copy", crate::canvas::texture_image([out.width as usize, out.height as usize], out.rgba), Default::default()))
+    Some(crate::canvas::texture_image([out.width as usize, out.height as usize], out.rgba))
 }
 fn export(app: &mut PdfCraftApp, ctx: &egui::Context, id: DocId, cfg: &Config, fast: bool) -> Result<PathBuf, String> {
     if !cfg.dir.is_absolute() || !cfg.dir.is_dir() {

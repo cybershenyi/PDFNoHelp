@@ -6662,6 +6662,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "pdfcraft-export-panel"
+version = "0.23.8"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "pdfcraft-filters"
 version = "0.23.8"
 dependencies = [
@@ -6966,6 +6973,7 @@ dependencies = [
  "pdfcraft-content",
  "pdfcraft-cos",
  "pdfcraft-engine",
+ "pdfcraft-export-panel",
  "pdfcraft-fonts",
  "pdfcraft-model",
  "pdfcraft-ocr",
