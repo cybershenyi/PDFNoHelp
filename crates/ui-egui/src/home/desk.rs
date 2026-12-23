@@ -284,11 +284,13 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut Ui) {
                             let v = app.build_version.clone().unwrap_or_else(pdfcraft_engine::build_info::version);
                             let build = format!("{}  ·  {} {} (UTC+8)", v, tr("构建于", "Built"), env!("PDFNOHELP_BUILT"));
                             ui.horizontal_wrapped(|ui| {
-                                ui.label(
-                                    egui::RichText::new(tr("欢迎使用 PDF不求人", "Welcome to PDFNoHelp"))
-                                        .size(if tight { 18. } else { 24. })
-                                        .color(t.ink),
-                                );
+                                let size = if tight { 18. } else { 24. };
+                                ui.label(egui::RichText::new(tr("欢迎使用", "Welcome to")).size(size).color(t.ink));
+                                let name = tr("PDF不求人", "PDFNoHelp");
+                                let font = FontId::proportional(size);
+                                let title = ui.add(egui::Label::new(egui::RichText::new(name).font(font.clone()).color(t.ink)).extend());
+                                // Keep the same weight across fallback fonts that lack a bold face.
+                                ui.painter().text(title.rect.left_center() + vec2(0.85, 0.), Align2::LEFT_CENTER, name, font, t.ink);
                                 if !stacked {
                                     ui.label(egui::RichText::new(&build).size(12.).color(t.sub));
                                 }
