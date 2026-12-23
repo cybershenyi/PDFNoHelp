@@ -19,6 +19,12 @@ HERE="$ROOT/packaging/macos"
 . "$HERE/beta-assets.sh"
 
 ARCH=universal
+if [[ -n "${PDFNOHELP_BETA:-}" ]]; then
+  case "$(uname -m)" in
+    arm64) ARCH=aarch64 ;;
+    x86_64) ARCH=x86_64 ;;
+  esac
+fi
 SKIP_BUILD=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -70,10 +76,18 @@ fi
 echo "==> $APP_NAME $VERSION for macOS ($ARCH), identity: $IDENTITY, notarize: $NOTARIZE"
 
 # ---- build -------------------------------------------------------------------------------------
+profile=release
+build_flags=(--release)
+if [[ -n "${PDFNOHELP_BETA:-}" ]]; then
+  profile=fast-beta
+  build_flags=(--profile "$profile" -j "${CARGO_BUILD_JOBS:-4}" --timings)
+  export CARGO_INCREMENTAL=1
+fi
+echo "==> Cargo profile: $profile"
 if [[ "$SKIP_BUILD" = 0 ]]; then
   args=()
   for t in "${TARGETS[@]}"; do args+=(--target "$t"); done
-  (cd "$ROOT" && cargo build --release --locked -p pdfcraft -p pdfcraft-cli "${args[@]}")
+  (cd "$ROOT" && cargo build "${build_flags[@]}" --locked -p pdfcraft -p pdfcraft-cli "${args[@]}")
 fi
 
 rm -rf "$WORK"
@@ -85,7 +99,7 @@ case "$ARCH" in
 esac
 for bin in pdfcraft pdfcraft-cli; do
   inputs=()
-  for t in "${TARGETS[@]}"; do inputs+=("$CARGO_TARGET_DIR/$t/release/$bin"); done
+  for t in "${TARGETS[@]}"; do inputs+=("$CARGO_TARGET_DIR/$t/$profile/$bin"); done
   if [[ "${#inputs[@]}" -eq 1 ]]; then
     cp "${inputs[0]}" "$WORK/bin/$bin"
   else
@@ -212,6 +226,15 @@ sign --options runtime --identifier "$BUNDLE_ID-cli" "$APP/Contents/MacOS/pdfcra
 sign --options runtime --entitlements "$HERE/entitlements.plist" "$APP/Contents/MacOS/$APP_NAME"
 sign --options runtime --entitlements "$HERE/entitlements.plist" "$APP"
 codesign --verify --strict --deep --verbose=2 "$APP"
+if [[ -n "${PDFNOHELP_BETA:-}" && " $want_archs " == *" $(uname -m) "* ]]; then
+  [[ "$("$APP/Contents/MacOS/$APP_NAME" --version)" == "PDFNoHelp Beta $DISPLAY_VERSION" ]] || { echo "Beta version mismatch" >&2; exit 1; }
+  if [[ "$IDENTITY" != "-" ]]; then
+    signature=$(codesign -dv --verbose=4 "$APP" 2>&1)
+    grep -q '^Authority=Developer ID Application:' <<< "$signature"
+    grep -q '^Timestamp=' <<< "$signature"
+    grep -q 'flags=.*(runtime)' <<< "$signature"
+  fi
+fi
 if [[ "${PDFSOLO_APP_ONLY:-0}" == 1 && "$NOTARIZE" == 0 ]]; then exit 0; fi
 
 if [[ "$NOTARIZE" = 1 ]]; then

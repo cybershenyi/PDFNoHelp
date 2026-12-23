@@ -187,6 +187,16 @@ opt-level = 1
 inherits = "dev"
 incremental = false
 
+# Private macOS previews. Keep release semantics and a separate incremental cache.
+[profile.fast-beta]
+inherits = "release"
+opt-level = 0
+lto = false
+incremental = true
+codegen-units = 128
+debug = false
+strip = "debuginfo"
+
 [profile.release]
 lto = "thin"
 # Give LLVM room to compile in parallel without dropping ThinLTO.
