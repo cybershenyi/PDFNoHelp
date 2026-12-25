@@ -177,6 +177,23 @@ fn tone_preserves_alpha_and_resets() {
 }
 
 impl Draft {
+    // Copy artwork and appearance only. Placement, view state and page scope belong to the destination.
+    fn for_paste(&self) -> Self {
+        Self {
+            original: self.original.clone(),
+            image: self.image.clone(),
+            tone: self.tone,
+            square: self.square,
+            angle: self.angle,
+            size: self.size,
+            multiply: self.multiply,
+            fixed: self.fixed,
+            anchor: egui::vec2(0.5, 0.5),
+            live: true,
+            ..Self::default()
+        }
+    }
+
     fn refresh(&mut self, ctx: &egui::Context) {
         let Some(img) = self.original.as_ref() else { return };
         let [w, h] = img.size();
@@ -339,6 +356,22 @@ pub(super) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> bool {
         ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(12.), ink);
         hit.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, prompt));
         pick = hit.clicked();
+        let clipboard = Id::unique("solo-stamp-clipboard");
+        ui.horizontal(|ui| {
+            let width = (ui.available_width() - ui.spacing().item_spacing.x) / 2.;
+            let button = |text| egui::Button::new(text).min_size(vec2(width, 28.)).corner_radius(7);
+            if ui.add_enabled(d.original.is_some(), button(tr("复制印章", "Copy stamp"))).clicked() {
+                ui.ctx().data_mut(|m| m.insert_temp(clipboard, d.for_paste()));
+                app.notify(tr("印章和参数已复制，可在其他文档的盖章面板粘贴", "Stamp copied. Paste it in another document’s stamp panel."));
+            }
+            let available = ui.ctx().data(|m| m.get_temp::<Draft>(clipboard).is_some());
+            if ui.add_enabled(available, button(tr("粘贴印章", "Paste stamp"))).clicked()
+                && let Some(copy) = ui.ctx().data(|m| m.get_temp::<Draft>(clipboard))
+            {
+                d = copy;
+                app.notify(tr("请拖动印章对齐位置，再确认盖章", "Position the stamp before applying it."));
+            }
+        });
         let prev = d.clone();
         ui.horizontal(|ui| {
             let width = (ui.available_width() - 5.) / 2.;
