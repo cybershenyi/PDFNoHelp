@@ -116,12 +116,15 @@ fn tr(cn: &'static str, en: &'static str) -> &'static str {
 fn load(app: &mut PdfCraftApp, ctx: &egui::Context, key: Id, mut d: Draft, bytes: &[u8]) {
     match decode_stamp(bytes).and_then(trim) {
         Ok(img) => {
+            // Replace a preview in place. A committed stamp belongs to the PDF.
+            if !d.live || d.original.is_none() {
+                d.preview_page = None;
+                d.tone = Tone::default();
+                d.angle = 0.;
+                d.size = if d.square { 2. } else { 4.2 };
+            }
             d.original = Some(img);
-            d.preview_page = None;
-            d.tone = Tone::default();
             d.refresh(ctx);
-            d.angle = 0.;
-            d.size = if d.square { 2. } else { 4.2 };
             d.live = true;
             ctx.data_mut(|m| m.insert_temp(key, d));
             ctx.request_repaint();
@@ -367,8 +370,19 @@ pub(super) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> bool {
             5.,
             3.,
         ));
-        let prompt = tr("＋ 拖入印章图片，或点击添加", "+ Drop or choose image");
-        let text = if r.width() < 165. { tr("＋ 拖入或点击添加", "＋ Drop or add") } else { prompt };
+        let replacing = d.live && d.original.is_some();
+        let prompt = if replacing {
+            tr("替换印章", "Replace stamp")
+        } else {
+            tr("＋ 拖入印章图片，或点击添加", "+ Drop or choose image")
+        };
+        let text = if replacing && r.width() >= 200. {
+            tr("替换印章 · 保留角度和位置", "Replace stamp · Keep placement")
+        } else if !replacing && r.width() < 165. {
+            tr("＋ 拖入或点击添加", "＋ Drop or add")
+        } else {
+            prompt
+        };
         ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(12.), ink);
         hit.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, prompt));
         pick = hit.clicked();
@@ -607,7 +621,8 @@ pub(super) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> bool {
     }
     if pick {
         let saved = d.clone();
-        app.pick_image(tr("导入印章图片", "Import stamp"), move |app, ctx, _, bytes| load(app, ctx, key, saved, &bytes));
+        let title = if d.live { tr("替换印章", "Replace stamp") } else { tr("导入印章图片", "Import stamp") };
+        app.pick_image(title, move |app, ctx, _, bytes| load(app, ctx, key, saved, &bytes));
     }
     if apply {
         apply_stamp(app, ui.ctx(), id, &mut d);
