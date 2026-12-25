@@ -555,18 +555,27 @@ fn recent(ui: &mut Ui, app: &mut PdfCraftApp, st: &mut State, t: Skin, w: f32) {
                     }
                 }
             }
+            let mut file_actions = |ui: &mut Ui, app: &mut PdfCraftApp| {
+                if ui.button(tr("打开", "Open")).clicked() {
+                    pick = Some(path.clone());
+                    ui.close();
+                }
+                let reveal = if cfg!(target_os = "macos") {
+                    tr("在访达中显示", "Show in Finder")
+                } else {
+                    tr("在文件夹中显示", "Reveal in folder")
+                };
+                if ui.button(reveal).clicked() {
+                    crate::menus::tab_context::reveal_on_jobs(app, path.into());
+                    ui.close();
+                }
+            };
+            egui::Popup::context_menu(&resp).id(resp.id.with(path.as_str())).show(|ui| file_actions(ui, app));
             if !st.grid {
                 let more = hit(ui, Rect::from_center_size(r.right_center() - vec2(26., 0.), vec2(30., 30.)), tr("更多", "More"));
                 icon(ui, 25, more.rect.center(), 18., if more.hovered() { t.blue } else { t.sub });
                 egui::Popup::menu(&more).show(|ui| {
-                    if ui.button(tr("打开", "Open")).clicked() {
-                        pick = Some(path.clone());
-                        ui.close();
-                    }
-                    if ui.button(tr("在文件夹中显示", "Reveal in folder")).clicked() {
-                        crate::menus::tab_context::reveal_on_jobs(app, path.into());
-                        ui.close();
-                    }
+                    file_actions(ui, app);
                     if ui.button(tr("从最近移除", "Remove from recent")).clicked() {
                         app.recent.retain(|f| &f.path != path);
                         app.save_settings();
