@@ -33,7 +33,7 @@ static PDFReceiptPanel *receipt;
         receipt = nil;
     }
 }
-- (void)resetCountdown { self.deadline = NSProcessInfo.processInfo.systemUptime + 12; }
+- (void)resetCountdown { self.deadline = NSProcessInfo.processInfo.systemUptime + 10; }
 - (void)tick:(NSTimer *)timer {
     if (self.dragging) return;
     NSWindow *owner = self.owner;

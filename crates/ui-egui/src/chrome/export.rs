@@ -317,7 +317,7 @@ pub(super) fn show(app: &mut PdfCraftApp, ctx: &egui::Context, open: bool, quick
     }
     if let Some(f) = &state.flight {
         let t = (ctx.input(|i| i.time) - f.start) as f32;
-        if t < 12. {
+        if t < 10. {
             let screen = ctx.content_rect();
             let progress = ((t - 0.14) / 0.52).clamp(0., 1.);
             let k = progress * progress * (3. - 2. * progress);
@@ -343,7 +343,7 @@ pub(super) fn show(app: &mut PdfCraftApp, ctx: &egui::Context, open: bool, quick
             if k < 1. {
                 ctx.request_repaint();
             } else {
-                ctx.request_repaint_after(std::time::Duration::from_secs_f32(12. - t));
+                ctx.request_repaint_after(std::time::Duration::from_secs_f32(10. - t));
             }
         } else {
             state.flight = None;

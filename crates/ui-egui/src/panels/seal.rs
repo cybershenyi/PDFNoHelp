@@ -130,21 +130,30 @@ fn load(app: &mut PdfCraftApp, ctx: &egui::Context, key: Id, mut d: Draft, bytes
     }
 }
 const UV: Rect = Rect::from_min_max(Pos2::ZERO, pos2(1., 1.));
-#[derive(Default, Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 struct Tone {
     exposure: f32,
     saturation: f32,
     hue: f32,
+    opacity: f32,
+}
+
+impl Default for Tone {
+    fn default() -> Self {
+        Self { exposure: 0., saturation: 0., hue: 0., opacity: 100. }
+    }
 }
 
 impl Tone {
-    // Work from unpremultiplied source pixels every time. Keep alpha unchanged.
+    // Work from unpremultiplied source pixels every time. Scale the original alpha, preserving transparent edges.
     fn adjust(self, rgba: &mut [u8]) {
         if self == Self::default() {
             return;
         }
         let gain = (self.exposure / 2.2).exp2();
+        let alpha = self.opacity.clamp(0., 100.) / 100.;
         for p in rgba.chunks_exact_mut(4) {
+            p[3] = (f32::from(p[3]) * alpha).round() as u8;
             let [r, g, b] = [p[0] as f32, p[1] as f32, p[2] as f32];
             let max = r.max(g).max(b);
             let delta = max - r.min(g).min(b);
@@ -174,9 +183,13 @@ fn tone_preserves_alpha_and_resets() {
     assert_eq!(sample[0], 255);
     Tone { hue: 120., ..Default::default() }.adjust(&mut sample);
     assert_eq!(sample, [0, 255, 0, 128, 255, 255, 255, 255]);
-    Tone { saturation: -100., exposure: -1., hue: 0. }.adjust(&mut sample);
+    Tone { saturation: -100., exposure: -1., ..Default::default() }.adjust(&mut sample);
     assert_eq!(sample[0], sample[1]);
     assert!(sample[0] < 255);
+    Tone { opacity: 50., ..Default::default() }.adjust(&mut sample);
+    assert_eq!((sample[3], sample[7]), (64, 128));
+    Tone { opacity: 0., ..Default::default() }.adjust(&mut sample);
+    assert_eq!((sample[3], sample[7]), (0, 0));
 }
 
 impl Draft {
@@ -414,15 +427,16 @@ pub(super) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> bool {
                     d.tone = Tone::default();
                 }
             });
-            for (label, v, max, step, unit) in [
-                (tr("曝光", "Exposure"), &mut d.tone.exposure, 2., 0.05, " EV"),
-                (tr("饱和度", "Saturation"), &mut d.tone.saturation, 100., 1., "%"),
-                (tr("色相", "Hue"), &mut d.tone.hue, 180., 1., "°"),
+            for (label, v, min, max, step, unit) in [
+                (tr("曝光", "Exposure"), &mut d.tone.exposure, -2., 2., 0.05, " EV"),
+                (tr("饱和度", "Saturation"), &mut d.tone.saturation, -100., 100., 1., "%"),
+                (tr("色相", "Hue"), &mut d.tone.hue, -180., 180., 1., "°"),
+                (tr("不透明度", "Opacity"), &mut d.tone.opacity, 0., 100., 1., "%"),
             ] {
                 ui.horizontal(|ui| {
                     ui.add_sized([65., 23.], egui::Label::new(label));
                     ui.spacing_mut().slider_width = (ui.available_width() - 78.).max(38.);
-                    ui.add(egui::Slider::new(v, -max..=max).step_by(step).suffix(unit));
+                    ui.add(egui::Slider::new(v, min..=max).step_by(step).suffix(unit));
                 });
             }
             if d.tone != prev.tone {
@@ -604,6 +618,10 @@ pub(crate) fn commit_pending(app: &mut PdfCraftApp, ctx: &egui::Context, id: pdf
 }
 
 fn apply_stamp(app: &mut PdfCraftApp, ctx: &egui::Context, id: pdfcraft_engine::DocId, d: &mut Draft) -> bool {
+    if d.tone.opacity == 0. {
+        d.live = false;
+        return true;
+    }
     let Some((i, _)) = app.active_ids().filter(|(_, active)| *active == id) else {
         app.notify_error(tr("请切回待盖章的文档再保存", "Activate the document to apply its stamp before saving").to_owned());
         return false;
