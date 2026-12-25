@@ -388,6 +388,19 @@ pub(super) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> bool {
                 app.notify(tr("请拖动印章对齐位置，再确认盖章", "Position the stamp before applying it."));
             }
         });
+        // A committed stamp is now page content. Keep its settings available
+        // for explicit copying, but never reactivate it by dragging the preview.
+        if d.original.is_some() && !d.live {
+            ui.small(if d.fixed {
+                tr("印章已固定。要重新定位，请先撤销盖章。", "Stamp merged. Undo the stamp to reposition it.")
+            } else {
+                tr("已盖章。请在正文中拖动印章，粘贴可新增一枚。", "Drag the stamp on the page to move it. Paste to add another.")
+            });
+            if ui.button(tr("清除面板印章", "Clear panel")).clicked() {
+                d = Draft::default();
+            }
+            return;
+        }
         let prev = d.clone();
         ui.horizontal(|ui| {
             let width = (ui.available_width() - 5.) / 2.;
@@ -618,8 +631,11 @@ pub(crate) fn commit_pending(app: &mut PdfCraftApp, ctx: &egui::Context, id: pdf
 }
 
 fn apply_stamp(app: &mut PdfCraftApp, ctx: &egui::Context, id: pdfcraft_engine::DocId, d: &mut Draft) -> bool {
+    if !d.live {
+        return true;
+    }
     if d.tone.opacity == 0. {
-        d.live = false;
+        *d = Draft::default();
         return true;
     }
     let Some((i, _)) = app.active_ids().filter(|(_, active)| *active == id) else {
