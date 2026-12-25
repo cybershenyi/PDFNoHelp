@@ -132,7 +132,7 @@ impl PdfCraftApp {
     ) -> bool {
         // What's typed in a field is part of what's saved (#166).
         if let Some(id) = self.views.get(index).map(|v| v.id)
-            && !self.commit_typing_in(ctx, id)
+            && (!self.commit_typing_in(ctx, id) || !crate::panels::seal::commit_pending(self, ctx, id))
         {
             failed(self, ctx);
             return false;
@@ -574,7 +574,10 @@ impl PdfCraftApp {
     fn document_bytes(&mut self, ctx: &egui::Context, id: DocId, target: SaveTarget, dest: Option<&str>) -> Option<(String, Arc<Vec<u8>>)> {
         // Save As answers on a later pass: commit what was typed meanwhile, too (#166), even if
         // another tab is active by then.
-        if !self.commit_typing_in(ctx, id) || !self.flatten_fill_sign_for_save(ctx, id) {
+        if !self.commit_typing_in(ctx, id)
+            || !crate::panels::seal::commit_pending(self, ctx, id)
+            || !self.flatten_fill_sign_for_save(ctx, id)
+        {
             return None;
         }
         let recovered = self.recovered_paths.contains(&id);

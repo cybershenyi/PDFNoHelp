@@ -14,6 +14,7 @@ struct Draft {
     angle: f64,
     offset: egui::Vec2,
     live: bool,
+    preview_page: Option<usize>,
     size: f64,
     multiply: bool,
     fixed: bool,
@@ -27,6 +28,7 @@ impl Default for Draft {
             angle: 0.,
             offset: egui::Vec2::ZERO,
             live: false,
+            preview_page: None,
             image: None,
             original: None,
             tone: Tone::default(),
@@ -115,6 +117,7 @@ fn load(app: &mut PdfCraftApp, ctx: &egui::Context, key: Id, mut d: Draft, bytes
     match decode_stamp(bytes).and_then(trim) {
         Ok(img) => {
             d.original = Some(img);
+            d.preview_page = None;
             d.tone = Tone::default();
             d.refresh(ctx);
             d.angle = 0.;
@@ -550,7 +553,11 @@ pub(super) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> bool {
                 2,
             );
         }
+        if d.live || apply {
+            d.preview_page = Some(current);
+        }
         if d.live && !apply {
+            ui.small(tr("保存或导出时自动盖章，点垃圾桶取消", "Auto-apply on save or export. Clear to cancel."));
             ui.ctx().data_mut(|m| m.insert_temp(live_id(), d.clone()));
         }
     });
@@ -575,52 +582,77 @@ pub(super) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> bool {
         let saved = d.clone();
         app.pick_image(tr("导入印章图片", "Import stamp"), move |app, ctx, _, bytes| load(app, ctx, key, saved, &bytes));
     }
-    if apply
-        && let Some(bytes) = &d.original
-        && let Some(doc) = app.session.get(id)
-    {
-        let page = app.views[i].current();
-        let mut pages = Vec::new();
-        let side = d.span();
-        for (index, p) in doc.info.pages.iter().enumerate() {
-            if !d.all && index != page {
-                continue;
-            }
-            let (w, h) = (f64::from(p.width) - side, f64::from(p.height) - side);
-            if w < 0. || h < 0. {
-                app.notify_error(format!("印章大于第 {} 页，请减小尺寸", index + 1));
-                return expanded;
-            }
-            let x = w * f64::from(d.anchor.x);
-            let y = h * (1. - f64::from(d.anchor.y));
-            pages.push((index, [x, y, x + side, y + side]));
-        }
-        let before = doc.added().iter().filter(|a| a.page == page).count();
-        let bytes = if d.tone == Tone::default() {
-            bytes.bytes().clone()
-        } else {
-            let [w, h] = bytes.size();
-            let mut rgba = bytes.rgba().to_vec();
-            d.tone.adjust(&mut rgba);
-            match SignatureImage::from_rgba(w as u32, h as u32, rgba) {
-                Ok(image) => image.bytes().clone(),
-                Err(err) => {
-                    app.notify_error(err.to_string());
-                    return expanded;
-                }
-            }
-        };
-        let edit = Edit::PlaceSeal { pages, name: "seal.png".into(), bytes: bytes.clone(), multiply: d.multiply, fixed: d.fixed, angle: d.angle };
-        if app.apply_edit(ui.ctx(), edit) {
-            d.live = false;
-            if !d.fixed {
-                app.views[i].session.content.selected = Some((page, before));
-                app.views[i].session.content.select_added = Some((page, before));
-            }
-        }
+    if apply {
+        apply_stamp(app, ui.ctx(), id, &mut d);
     }
     ui.ctx().data_mut(|m| m.insert_temp(key, d));
     expanded
+}
+// A preview belongs to its document. Never send an inactive tab's stamp to the active editor.
+pub(crate) fn commit_pending(app: &mut PdfCraftApp, ctx: &egui::Context, id: pdfcraft_engine::DocId) -> bool {
+    let key = Id::unique(("solo-stamp", format!("{id:?}")));
+    let Some(mut draft) = ctx.data(|m| m.get_temp::<Draft>(key)).filter(|d| d.live) else { return true };
+    if !apply_stamp(app, ctx, id, &mut draft) {
+        return false;
+    }
+    ctx.data_mut(|m| {
+        m.insert_temp(key, draft);
+        m.remove::<Draft>(live_id());
+    });
+    ctx.request_repaint();
+    true
+}
+
+fn apply_stamp(app: &mut PdfCraftApp, ctx: &egui::Context, id: pdfcraft_engine::DocId, d: &mut Draft) -> bool {
+    let Some((i, _)) = app.active_ids().filter(|(_, active)| *active == id) else {
+        app.notify_error(tr("请切回待盖章的文档再保存", "Activate the document to apply its stamp before saving").to_owned());
+        return false;
+    };
+    let (Some(bytes), Some(doc)) = (&d.original, app.session.get(id)) else { return false };
+    let Some(page) = d.preview_page.filter(|&page| page < doc.info.pages.len()) else {
+        app.notify_error(tr("请先预览印章位置", "Preview the stamp position first").to_owned());
+        return false;
+    };
+    let mut pages = Vec::new();
+    let side = d.span();
+    for (index, p) in doc.info.pages.iter().enumerate() {
+        if !d.all && index != page {
+            continue;
+        }
+        let (w, h) = (f64::from(p.width) - side, f64::from(p.height) - side);
+        if w < 0. || h < 0. {
+            app.notify_error(format!("印章大于第 {} 页，请减小尺寸", index + 1));
+            return false;
+        }
+        let x = w * f64::from(d.anchor.x);
+        let y = h * (1. - f64::from(d.anchor.y));
+        pages.push((index, [x, y, x + side, y + side]));
+    }
+    let before = doc.added().iter().filter(|a| a.page == page).count();
+    let bytes = if d.tone == Tone::default() {
+        bytes.bytes().clone()
+    } else {
+        let [w, h] = bytes.size();
+        let mut rgba = bytes.rgba().to_vec();
+        d.tone.adjust(&mut rgba);
+        match SignatureImage::from_rgba(w as u32, h as u32, rgba) {
+            Ok(image) => image.bytes().clone(),
+            Err(err) => {
+                app.notify_error(err.to_string());
+                return false;
+            }
+        }
+    };
+    let edit = Edit::PlaceSeal { pages, name: "seal.png".into(), bytes: bytes.clone(), multiply: d.multiply, fixed: d.fixed, angle: d.angle };
+    if !app.apply_edit(ctx, edit) {
+        return false;
+    }
+    d.live = false;
+    if !d.fixed && app.views[i].current() == page {
+        app.views[i].session.content.selected = Some((page, before));
+        app.views[i].session.content.select_added = Some((page, before));
+    }
+    true
 }
 // Split white out of premultiplied ink. Source-over then gives exactly
 // dst*(1-alpha+src) with no opaque patch around the stamp.

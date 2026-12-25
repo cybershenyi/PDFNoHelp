@@ -266,6 +266,7 @@ pub(super) fn show(app: &mut PdfCraftApp, ctx: &egui::Context, open: bool, quick
     }
     if let Some((cfg, fast)) = run
         && app.commit_typing_in(ctx, id)
+        && crate::panels::seal::commit_pending(app, ctx, id)
     {
         if signed && !confirmed && app.session.get(id).is_some_and(|doc| doc.dirty) {
             state.confirm = Some((id, cfg, fast));
