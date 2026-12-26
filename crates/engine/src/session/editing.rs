@@ -14,6 +14,11 @@ fn prepare_ocr_text_edit(editor: &mut crate::history::Editor, info: &pdfcraft_re
     // Rewriting an OCR word (invisible text over a scan) also hides the scanned word: cover it
     // in the paper's colour and draw the new text in the ink's.
     Some(match edit {
+        Edit::EditObjects { page, label, edits } => {
+            let edits = edits.into_iter().filter_map(|e| prepare_ocr_text_edit(editor, info, e)).collect::<Vec<_>>();
+            if edits.is_empty() { return None; }
+            Edit::EditObjects { page, label, edits }
+        }
         Edit::EditTextBlock { page, block, text, mut style } => {
             let plain = style == pdfcraft_edit::BlockStyle::default();
             // Only invisible text is sampled; the blocks are usually cached from opening it.
@@ -772,7 +777,7 @@ impl Session {
     /// Which derived lists a content-only edit can change: added content (`None`, from
     /// undo/redo, re-reads both: always correct, rarely paid).
     pub(crate) fn content_refresh_lists(edit: Option<&Edit>) -> (bool, bool) {
-        if let Some(Edit::Batch { edits, .. }) = edit {
+        if let Some(Edit::Batch { edits, .. } | Edit::EditObjects { edits, .. }) = edit {
             // A batch of content edits (from a script, say) changes what its parts change.
             return edits.iter().fold((false, false), |(added, marks), part| {
                 let (a, m) = Self::content_refresh_lists(Some(part));

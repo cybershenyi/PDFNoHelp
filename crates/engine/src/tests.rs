@@ -18568,3 +18568,29 @@ fn image_replacement_fits_one_page_and_undo_restores_source() {
     s.undo(id).unwrap();
     assert_eq!(s.get(id).unwrap().bytes, before);
 }
+
+#[test]
+fn selection_edit_is_atomic_and_undoable_across_nine_paragraphs() {
+    let body = (0..9).map(|i| format!("BT /F1 {} Tf {} 200 Td (T{i}) Tj ET", 9 + i, 10 + 65 * i)).collect::<Vec<_>>().join("\n");
+    let mut s = Session::new();
+    let id = s.open("labels.pdf", None, Arc::new(one_line_page("/Font << /F1 4 0 R >>", &body)), None).unwrap();
+    let before = s.get(id).unwrap().text_blocks(0);
+    assert_eq!(before.len(), 9);
+    let mut edits = before.iter().enumerate().map(|(block, b)| Edit::EditTextBlock {
+        page: 0, block, text: b.editor_text.clone(),
+        style: BlockStyle { size: Some(12.0), ..Default::default() },
+    }).collect::<Vec<_>>();
+    let batch = |edits| Edit::EditObjects { page: 0, label: "Format text".into(), edits };
+    edits.push(edits[0].clone());
+    assert!(s.apply(id, batch(edits.clone())).is_err());
+    assert_eq!(s.get(id).unwrap().text_blocks(0), before);
+    edits.pop();
+    s.apply(id, batch(edits)).unwrap();
+    let after = s.get(id).unwrap().text_blocks(0);
+    assert_eq!(after.len(), before.len());
+    for b in &before {
+        assert!(after.iter().any(|a| a.text == b.text && a.color == b.color && (a.size - 12.0).abs() < 0.01));
+    }
+    s.undo(id).unwrap();
+    assert_eq!(s.get(id).unwrap().text_blocks(0), before);
+}

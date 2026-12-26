@@ -374,7 +374,11 @@ impl PdfCraftApp {
                         .find(|f| f.bytes == *bytes && !f.resource.starts_with("PCApproved") && !f.choice_only)
                         .map(|f| f.resource)
                 });
-                if let Some(mut ed) = self.views.get(index).and_then(|v| v.session.line_editor.clone()).filter(|ed| ed.page == page) {
+                if self.views[index].session.objects.holds(page) {
+                    if let Some(resource) = resource {
+                        crate::format_text_ui::use_object_font(self, ctx, index, resource);
+                    }
+                } else if let Some(mut ed) = self.views.get(index).and_then(|v| v.session.line_editor.clone()).filter(|ed| ed.page == page) {
                     // The font just loaded is the one the user wants: apply it to the paragraph, as
                     // choosing it from the document-font menu does, instead of only registering it (#2591).
                     if resource.is_some() {

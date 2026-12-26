@@ -48,7 +48,8 @@ pub(crate) use image::{
 pub(crate) use layout::editor_font;
 #[cfg(test)]
 use layout::{DARK_EDITOR_FILL, contrast, editor_fill, editor_job, source_face_keys};
-use layout::{color32, editor_galley, look_of, source_look};
+use layout::{color32, editor_galley, source_look};
+pub(crate) use layout::look_of;
 
 /// What an edit box shows text for: a page paragraph, or text added in this session.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -839,7 +840,7 @@ pub struct SelectionFormatting {
     pub color: Option<[f64; 3]>,
 }
 
-fn look_of_line(l: &pdfcraft_engine::TextLine) -> pdfcraft_engine::AddedText {
+pub(crate) fn look_of_line(l: &pdfcraft_engine::TextLine) -> pdfcraft_engine::AddedText {
     source_look(&l.base_font, l.size, l.color, l.bold, l.italic)
 }
 
@@ -1175,8 +1176,7 @@ fn rect_path(rect: DocRect) -> BezPath {
     rect.to_path(0.1)
 }
 
-/// Edit text's paragraph controls on the pages of `body`: the faint outline of every closed
-/// paragraph, the box being dragged, the width frame of the paragraph under the pointer, and the open
+/// Edit text's paragraph controls on the pages of `body`: the box being dragged, the width frame of the paragraph under the pointer, and the open
 /// paragraph's editor. The press and the hover are the pass's part output's (`parts`): the press when
 /// its owner is a paragraph, and the `(page, block)` of the paragraph under the pointer. Returns the
 /// edit a rewrap or an applied paragraph gives.
@@ -1204,16 +1204,6 @@ pub(crate) fn paragraph_controls(
         let boxes: Vec<Rect> = blocks.iter().map(|l| paragraph_box(&xf, &doc.info, page, l)).collect();
         open_waiting(session, doc, page, &blocks, &boxes, geo);
         let clip = xf.rect.intersect(geo.viewport);
-        let mut outlines = boxes.clone();
-        if let Some((_, ink)) = session.form_ink.get(&page) {
-            for (&block, pieces) in ink {
-                if let Some(rect) = outlines.get_mut(block) { *rect = Rect::NOTHING; }
-                if !session.line_editor.as_ref().is_some_and(|e| e.page == page && e.block == block) {
-                    outlines.extend(pieces.iter().map(|r| xf.user_rect(&doc.info, page, r.map(|v| v as f32)).expand(1.)));
-                }
-            }
-        }
-        outline_closed(ui, body, session, page, &outlines, clip);
         let masks: Vec<Rect> = blocks.iter().filter(|l| l.clips).map(|l| text_box(&xf, &doc.info, page, l)).filter(|m| m.is_positive()).collect();
         outline_masks(ui, body, page, &masks, clip, hovered.is_some_and(|(p, _)| p == page));
         draw_move(ui, body, session, page, &boxes, press);
@@ -1278,22 +1268,6 @@ fn open_waiting(
         && let Some(block) = boxes.iter().enumerate().rev().filter(|(_, b)| b.contains(at)).min_by(|a,b| a.1.area().total_cmp(&b.1.area())).map(|(i,_)| i)
     {
         open_editor(session, doc, page, block, geo);
-    }
-}
-
-/// The faint outline of every closed paragraph on `page`, one control with every path.
-fn outline_closed(ui: &mut egui::Ui, body: &PageBody<'_>, session: &PageSession, page: usize, boxes: &[Rect], clip: Rect) {
-    let open = session.line_editor.as_ref().filter(|e| e.page == page).map(|e| e.block);
-    // A paragraph with no box (drawn as a clipping path, #4786) has nothing to outline.
-    let paths: Vec<BezPath> = boxes
-        .iter()
-        .enumerate()
-        .filter(|(i, b)| Some(*i) != open && b.is_positive())
-        .take(MAX_OUTLINES)
-        .map(|(_, b)| rect_path(doc_rect(&body.view, *b)))
-        .collect();
-    if !paths.is_empty() {
-        let _ = SelectionOutline::faint(tl!("Edit text & images").to_string(), &paths).color(crate::object_ui::accent_ink(ui, 0.9)).show_at(ui, clip);
     }
 }
 

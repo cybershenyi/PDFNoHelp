@@ -27,6 +27,11 @@ use craft::ui::sections::{HeaderStrength, Section};
 use pdfcraft_engine::text_script::Script;
 use pdfcraft_engine::{AddedText, FontFamily, TextAlign};
 
+#[path = "object_format.rs"]
+mod object_format;
+use object_format::apply_objects;
+pub(crate) use object_format::{objects_panel, use_object_font};
+
 use crate::PdfCraftApp;
 use crate::content_ui::TextDraft;
 use crate::edit_text_ui::{Extras, LineEditor, SelectionFormatting};
@@ -90,6 +95,7 @@ impl FontPick {
 /// pass, when the panel's own target value is gone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Recolour {
+    Objects,
     /// The open paragraph.
     Paragraph,
     /// The box being typed.
@@ -104,6 +110,7 @@ enum Recolour {
 fn recolour(ctx: &egui::Context, app: &mut PdfCraftApp, view: usize, which: Recolour, color: craft::theme::Srgba) {
     let rgb = [color.r, color.g, color.b].map(f64::from);
     match which {
+        Recolour::Objects => apply_objects(app,ctx,view,&[],Some(rgb)),
         Recolour::Paragraph => {
             if let Some(mut ed) = app.views.get(view).and_then(|v| v.session.line_editor.clone()) {
                 ed.look.set_color(rgb);
@@ -145,6 +152,7 @@ fn recolour(ctx: &egui::Context, app: &mut PdfCraftApp, view: usize, which: Reco
 
 /// What Format text formats.
 pub(crate) enum Target {
+    Objects(AddedText, Option<Extras>),
     /// The paragraph open in the editor of the active view, with its look and spacing.
     Paragraph(Box<LineEditor>),
     /// The box of added text being typed.
@@ -166,6 +174,7 @@ impl Target {
     /// What a colour picked for this target applies to.
     fn recolour(&self) -> Recolour {
         match self {
+            Target::Objects(..) => Recolour::Objects,
             Target::Paragraph(_) => Recolour::Paragraph,
             Target::Draft(_) => Recolour::Draft,
             Target::Added { page, index, .. } => Recolour::Added(*page, *index),
@@ -178,13 +187,14 @@ impl Target {
         match self {
             Target::Paragraph(ed) => &ed.look,
             Target::Draft(draft) => &draft.style,
-            Target::Added { text, .. } | Target::Armed(text) => text,
+            Target::Objects(text, _) | Target::Added { text, .. } | Target::Armed(text) => text,
         }
     }
 
     /// The spacing a paragraph has beyond the look; added text has none.
     fn extras(&self) -> Option<&Extras> {
         match self {
+            Target::Objects(_, extras) => extras.as_ref(),
             Target::Paragraph(ed) => Some(&ed.extras),
             _ => None,
         }
@@ -201,7 +211,7 @@ impl Target {
                 let selection = draft.selection.as_ref().map(|s| crate::edit_text_ui::selected_bytes(&draft.text, s));
                 Some(Paragraphs { text: &draft.text, script: characters_script(&draft.text, selection.as_ref()), selection, tidy: true })
             }
-            Target::Added { .. } | Target::Armed(_) => None,
+            Target::Objects(..) | Target::Added { .. } | Target::Armed(_) => None,
         }
     }
 }
@@ -372,7 +382,7 @@ pub(crate) fn values(target: &Target, fmt: Option<&SelectionFormatting>, sources
     // A spacing of 0 is the paragraph's own.
     let line_spacing = extras.map(|e| if e.line_spacing == 0.0 { LineSpacing::Auto } else { LineSpacing::Multiple(e.line_spacing as f32) });
     let font = match (target, shown_font) {
-        (Target::Paragraph(_), Some(shown)) => {
+        (Target::Paragraph(_) | Target::Objects(..), Some(shown)) => {
             if shown == tl!("Keep source fonts") {
                 Some(FontPick::KeepSource)
             } else if let Some((resource, _)) = sources.iter().find(|(_, face)| *face == shown) {
@@ -381,7 +391,7 @@ pub(crate) fn values(target: &Target, fmt: Option<&SelectionFormatting>, sources
                 STANDARD.into_iter().find(|f| f.label() == shown).map(FontPick::Family)
             }
         }
-        (Target::Paragraph(_), None) => None,
+        (Target::Paragraph(_) | Target::Objects(..), None) => None,
         _ => match &look.font_resource {
             Some(resource) if sources.iter().any(|(res, _)| res == resource) => Some(FontPick::Resource(resource.clone())),
             _ => Some(FontPick::Family(look.family)),
@@ -842,6 +852,7 @@ pub(crate) fn apply(ctx: &egui::Context, app: &mut PdfCraftApp, view: usize, tar
         return;
     }
     match target {
+        Target::Objects(..) => apply_objects(app,ctx,view,&changes,None),
         Target::Paragraph(mut ed) => {
             if apply_paragraph(ctx, app, &mut ed, &changes) {
                 if changes.iter().all(|change| matches!(change, FormatTextChange::Paragraph(ParagraphChange::Align(_)))) {

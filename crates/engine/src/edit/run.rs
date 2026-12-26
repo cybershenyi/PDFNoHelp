@@ -142,6 +142,7 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         | Edit::AddText { .. }
         | Edit::PlaceSeal { .. } | Edit::AddImage { .. }
         | Edit::UpdateContent { .. }
+        | Edit::EditObjects { .. }
         | Edit::MoveObjects { .. }
         | Edit::DeleteObjects { .. }
         | Edit::DeleteContent { .. }
@@ -1396,6 +1397,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             }
             doc.remove_encryption();
         }
+        Edit::EditObjects { page, edits, .. } => run_objects(doc, *page, edits, cx)?,
         Edit::Batch { edits, .. } => run_batch(doc, edits, cx)?,
     }
     Ok(())
@@ -1431,6 +1433,47 @@ fn run_batch(doc: &mut pdfcraft_cos::Document, edits: &[Edit], cx: &mut EditCtx)
             }
             js.refresh_after_batch_edit(doc, e);
         }
+    }
+    Ok(())
+}
+
+fn run_objects(doc: &mut pdfcraft_cos::Document, page: usize, edits: &[Edit], cx: &mut EditCtx) -> Result<(), EditError> {
+    use crate::{ObjectKind, ObjectTarget};
+    let stale = || EditError::Invalid("The selected objects changed. Select them again.".into());
+    if edits.is_empty() || edits.len() > crate::MAX_MOVE_OBJECTS {
+        return Err(stale());
+    }
+    let original = pdfcraft_edit::editable_objects(doc, page)?;
+    let mut seen = std::collections::HashSet::new();
+    for edit in edits {
+        let mut edit = edit.clone();
+        let target = match &mut edit {
+            Edit::EditTextBlock { page: p, block, .. } if *p == page => ObjectTarget { kind: ObjectKind::Text, index: *block },
+            Edit::UpdateContent { page: p, index, .. } if *p == page => ObjectTarget { kind: ObjectKind::Added, index: *index },
+            Edit::MoveObjects { page: p, objects, .. } if *p == page && objects.len() == 1 => *objects.first().ok_or_else(stale)?,
+            _ => return Err(stale()),
+        };
+        let old = original.iter().find(|o| o.target == target).ok_or_else(stale)?;
+        if !seen.insert(target) {
+            return Err(stale());
+        }
+        if seen.len() > 1 {
+            let current = pdfcraft_edit::editable_objects(doc, page)?;
+            let mut matches = current.iter().filter(|o| {
+                o.target.kind == target.kind && o.text == old.text && o.content_type == old.content_type
+                    && o.rect.iter().zip(old.rect).all(|(a,b)| (a-b).abs() < 0.01)
+            });
+            let found = matches.next().ok_or_else(stale)?.target;
+            if matches.next().is_some() {
+                return Err(stale());
+            }
+            match &mut edit {
+                Edit::EditTextBlock { block, .. } | Edit::UpdateContent { index: block, .. } => *block = found.index,
+                Edit::MoveObjects { objects, .. } => *objects = vec![found],
+                _ => return Err(stale()),
+            }
+        }
+        run_edit(doc, &edit, cx)?;
     }
     Ok(())
 }

@@ -17,7 +17,7 @@ fn fixture() -> Document {
     fixture_with_content("2 0 0 2 0 0 cm BT /F1 9 Tf (Hi) Tj ET")
 }
 
-fn fixture_with_content(content: &str) -> Document {
+pub(crate) fn fixture_with_content(content: &str) -> Document {
     let objs: Vec<String> = vec![
         "<< /Type /Catalog /Pages 2 0 R >>".into(),
         "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /MediaBox [0 0 600 800] /Resources 6 0 R >>".into(),

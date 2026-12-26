@@ -25,6 +25,8 @@ pub(crate) struct ObjectSelection {
     cache: HashMap<usize, Result<Vec<EditableObject>, String>>,
     page: Option<usize>,
     selected: Vec<EditableObject>,
+    key: Option<usize>,
+    formatting: bool,
     /// Expected geometry after our own edit, for remapping indexes that grouping can change.
     pending: Option<Vec<EditableObject>>,
     pub notice: Option<String>,
@@ -106,6 +108,8 @@ impl ObjectSelection {
     pub(crate) fn clear(&mut self) {
         self.page = None;
         self.selected.clear();
+        self.key = None;
+        self.formatting = false;
         self.pending = None;
         self.select_paragraph = None;
     }
@@ -125,6 +129,7 @@ impl ObjectSelection {
         let generation = doc.edit_generation();
         if self.generation != Some(generation) {
             self.cache.clear();
+            let formatting = std::mem::take(&mut self.formatting);
             let expected = self.pending.take();
             let remapped = self.page.zip(expected).and_then(|(page, expected)| {
                 let inventory = doc.editable_objects(page).ok()?;
@@ -134,7 +139,9 @@ impl ObjectSelection {
                         o.target.kind == old.target.kind
                             && o.content_type == old.content_type
                             && o.text == old.text
-                            && o.rect.iter().zip(old.rect).all(|(a, b)| (a - b).abs() < 0.01)
+                            && (o.rect.iter().zip(old.rect).all(|(a, b)| (a - b).abs() < 0.01)
+                                || formatting && old.content_type == "text" && o.rect[0] < old.rect[2] && old.rect[0] < o.rect[2]
+                                    && o.rect[1] < old.rect[3] && old.rect[1] < o.rect[3])
                     });
                     let object = matches.next()?;
                     if matches.next().is_some() || out.iter().any(|o: &EditableObject| o.target == object.target) {
@@ -153,6 +160,7 @@ impl ObjectSelection {
         } else {
             // A refused edit keeps the generation and the original selection.
             self.pending = None;
+            self.formatting = false;
         }
         if let Some((page, block)) = self.select_paragraph.take()
             && let Ok(objects) = self.inventory(doc, page)
@@ -258,6 +266,7 @@ pub(crate) fn modified_press_at(session: &mut PageSession, doc: &Document, info:
         session.objects.selected.extend(single);
     }
     let s = &mut session.objects;
+    s.key = None;
     if let Some(index) = s.selected.iter().position(|o| o.target == object.target) {
         s.selected.remove(index);
     } else if s.selected.len() < MAX_MOVE_OBJECTS {
@@ -435,12 +444,17 @@ pub(crate) fn object_controls(
             })
             .unwrap_or(Vec2::ZERO);
         let rects: Vec<Rect> = s.selected.iter().map(|o| screen(&xf, info, page, o)).collect();
+        let clip = xf.rect.intersect(geo.viewport);
         let shown: Vec<BezPath> = rects.iter().map(|r| outline_path(body, r.translate(offset))).collect();
-        SelectionOutline::solid(tl!("Selected object"), &shown).color(accent_ink(ui, 1.0)).show(ui);
+        SelectionOutline::solid(tl!("Selected object"), &shown).color(accent_ink(ui, 1.0)).show_at(ui, clip);
+        if let Some(key) = s.key.and_then(|i| rects.get(i)) {
+            let paths = [1.0, 2.0].map(|d| outline_path(body, key.translate(offset).expand(d)));
+            SelectionOutline::solid(tl!("Key object"), &paths).color(accent_ink(ui, 1.0)).show_at(ui, clip);
+        }
         if rects.len() > 1 {
             let union = rects.iter().fold(Rect::NOTHING, |u, r| u.union(*r)).translate(offset).expand(4.0);
             let group = [outline_path(body, union)];
-            SelectionOutline::faint(tl!("Selected objects"), &group).color(accent_ink(ui, 1.0)).show(ui);
+            SelectionOutline::faint(tl!("Selected objects"), &group).color(accent_ink(ui, 1.0)).show_at(ui, clip);
         }
     }
     None
@@ -516,7 +530,14 @@ pub(crate) fn objects_press(session: &mut PageSession, doc: &Document, _info: &D
             }
             None
         }
-        PressPhase::Release { start, pos, .. } => {
+        PressPhase::Release { start, pos, click, .. } => {
+            if click && start.origin.distance(pos) <= 3.0 && press.mods == Mods::NONE
+                && let Owner::Objects { index } = press.owner && session.objects.count() > 1
+            {
+                let key = &mut session.objects.key;
+                *key = (*key != Some(index)).then_some(index);
+                return None;
+            }
             if start.origin.distance(pos) <= 3.0 || session.pending_edit.is_some() {
                 return None;
             }
@@ -594,6 +615,77 @@ pub(crate) fn accent_ink(ui: &egui::Ui, share: f32) -> craft::ui::style::DataCol
     craft::ui::style::DataColor::new(egui::Color32::from_rgba_unmultiplied(r, g, b, a).gamma_multiply(share))
 }
 
+impl ObjectSelection {
+    pub(crate) fn retain_formatted(&mut self) {
+        self.pending = Some(self.selected.clone());
+        self.formatting = true;
+    }
+
+    fn align(&mut self, doc: &Document, xf: PageXform, axis: usize) -> Option<Edit> {
+        let page = self.page?;
+        let rects: Vec<_> = self.selected.iter().map(|o| screen(&xf, &doc.info, page, o)).collect();
+        let frame = match self.key {
+            Some(i) => *rects.get(i)?,
+            None => rects.iter().fold(Rect::NOTHING, |r, &o| r.union(o)),
+        };
+        let mut expected = self.selected.clone();
+        let mut edits = Vec::new();
+        for (o, r) in expected.iter_mut().zip(rects) {
+            let delta = alignment_delta(frame, r, axis);
+            if delta.length() < 0.001 {
+                continue;
+            }
+            let (a,b) = (xf.screen_to_view(r.center()), xf.screen_to_view(r.center()+delta));
+            let offset = doc.object_move_offset(page, [f64::from(b.0-a.0), f64::from(b.1-a.1)]).ok()?;
+            for (v,d) in o.rect.iter_mut().zip(offset.into_iter().cycle()) {
+                *v += d;
+            }
+            edits.push(Edit::MoveObjects {page,objects:vec![o.target],offset});
+        }
+        if edits.is_empty() {return None;}
+        self.pending = Some(expected);
+        Some(Edit::EditObjects {page, label:tl!("Align objects").into(), edits})
+    }
+}
+
+fn alignment_delta(frame: Rect, r: Rect, axis: usize) -> Vec2 {
+    match axis {
+        0 => Vec2::X * (frame.left()-r.left()),
+        1 => Vec2::X * (frame.center().x-r.center().x),
+        2 => Vec2::X * (frame.right()-r.right()),
+        3 => Vec2::Y * (frame.top()-r.top()),
+        4 => Vec2::Y * (frame.center().y-r.center().y),
+        _ => Vec2::Y * (frame.bottom()-r.bottom()),
+    }
+}
+
+pub(crate) fn align_panel(app:&mut crate::PdfCraftApp,ui:&mut Ui,i:usize) {
+    let zh=crate::i18n::current().code().starts_with("zh");
+    let view=&mut app.views[i];
+    let Some(page)=view.session.objects.page else{return};
+    let Some(xf)=view.page_xform(page) else{return};
+    let s=&mut view.session.objects;
+    ui.label(egui::RichText::new(match (zh,s.key.is_some()) {
+        (true,false)=>"对齐到选区 · 单击已选对象设为参照",
+        (true,true)=>"对齐到粗框对象 · 再次单击取消参照",
+        (false,false)=>"Align to selection · Click a selected object to set a key",
+        (false,true)=>"Align to key object · Click again to clear",
+    }).size(12.).color(ui.visuals().text_color()));
+    let labels=if zh {["左对齐","水平居中","右对齐","顶对齐","垂直居中","底对齐"]} else {["Left","Center X","Right","Top","Center Y","Bottom"]};
+    let mut picked=None;
+    for (row, names) in labels.chunks(3).enumerate(){
+        ui.columns(3,|cols|{
+            for (col,(ui,name)) in cols.iter_mut().zip(names).enumerate(){
+                if ui.add_sized([ui.available_width(),26.],egui::Button::new(*name)).clicked(){picked=Some(row*3+col);}
+            }
+        });
+    }
+    if let Some(axis)=picked && let Some(doc)=app.session.get(view.id)
+        && let Some(edit)=s.align(doc,xf,axis) {
+        app.apply_edit(ui.ctx(),edit);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -616,5 +708,18 @@ mod tests {
     fn one_object_deletes_with_its_own_edit_and_none_with_nothing() {
         assert!(matches!(Edit::delete_objects(2, vec![t(ObjectKind::Image, 4)]), Some(Edit::EditPageImage { page: 2, index: 4, .. })));
         assert!(Edit::delete_objects(0, Vec::new()).is_none());
+    }
+
+    #[test]
+    fn selection_alignment_keeps_key_and_orthogonal_axis_stationary() {
+        let key = Rect::from_min_size(egui::pos2(20., 25.), egui::vec2(50., 20.));
+        let other = Rect::from_min_size(egui::pos2(7., 13.), egui::vec2(12., 9.));
+        let edges = |r:Rect| [r.left(),r.center().x,r.right(),r.top(),r.center().y,r.bottom()];
+        for axis in 0..6 {
+            assert_eq!(alignment_delta(key,key,axis),Vec2::ZERO);
+            let delta=alignment_delta(key,other,axis);
+            assert_eq!(edges(other.translate(delta))[axis],edges(key)[axis]);
+            assert_eq!(if axis<3 {delta.y} else {delta.x},0.);
+        }
     }
 }

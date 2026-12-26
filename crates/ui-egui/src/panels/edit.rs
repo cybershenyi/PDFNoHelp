@@ -40,15 +40,21 @@ pub(super) fn edit_panel(app: &mut PdfCraftApp, ui: &mut egui::Ui, g: &'static T
         if app.active.is_some() && super::seal::panel(app,ui) {
             return;
         }
-        // Several objects selected: how many, and how to move them. Acrobat's panel has no idle hint.
+        // The object selection owns its own formatting and alignment controls.
         let count =
             app.active_ids().filter(|_| app.quick_tool == crate::QuickTool::EditText).map_or(0, |(i, _)| app.views[i].session.objects.count());
         if count > 0 {
             Text::new(crate::i18n::trn(crate::i18n::current(), count as u64, "{n} object selected", "{n} objects selected")).show(ui);
-            Text::new(tl!("Drag the selection to move it. Esc clears the selection.").to_string()).show(ui);
+            if let Some((i, _)) = app.active_ids() {
+                if count > 1 {
+                    crate::object_ui::align_panel(app, ui, i);
+                }
+                crate::format_text_ui::objects_panel(app, ui, i);
+            }
+        } else {
+            format_section(app, ui);
         }
-        // Format text at the top while text is selected or being added.
-        format_section(app, ui);
+
 
         Section::fixed(tl!("Modify page").to_string()).strength(HeaderStrength::Overline).show(ui, |ui, _| {
             Row::new().show(ui, |ui, _| {

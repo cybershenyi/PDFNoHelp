@@ -381,7 +381,7 @@ impl Edit {
             Edit::RemoveProtection => Label::of("Remove security"),
             // A batch carries its own name, already worded by whoever built it.
             // A batch carries its name as text, so the wording is only the hole (see `BATCH_LABELS`).
-            Edit::Batch { label, .. } => Label::with("{batch}", label.as_str()),
+            Edit::EditObjects { label, .. } | Edit::Batch { label, .. } => Label::with("{batch}", label.as_str()),
         }
     }
 }

@@ -289,9 +289,32 @@ fn heading_over_body(above: &[usize], row: &[usize], next: Option<&Vec<usize>>, 
         && (leading - gap).abs() > scale * 0.08 + 0.5
 }
 
+fn is_han(c: char) -> bool {
+    matches!(c, '㐀'..='鿿' | '豈'..='﫿' | '𠀀'..='𲎯')
+}
+
 fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
     let mut rows: Vec<Vec<usize>> = Vec::new();
     for (i, line) in lines.iter().enumerate() {
+        // A producer can paint another column between the body of a label and
+        // its suffix. Keep original run indices for rewriting and avoid sorting
+        // the entire page, which would interleave columns and overprinted text.
+        if mixed && line.text.strip_prefix(['-', '‐', '‑']).is_some_and(|s| s.starts_with(is_han)) {
+            let mut candidates = rows.iter_mut().rev().take(16).filter(|row| {
+                let Some(prev) = row.last().and_then(|&j| lines.get(j)) else { return false };
+                let tolerance = prev.size.min(line.size) * 0.02;
+                prev.text.ends_with(is_han)
+                    && (line.frame_rect()[0] - prev.frame_rect()[2]).abs() <= tolerance
+                    && (line.frame_origin().1 - prev.frame_origin().1).abs() <= tolerance
+                    && (line.size - prev.size).abs() <= tolerance
+                    && prev.bold == line.bold && prev.italic == line.italic && prev.color == line.color
+                    && invisible(prev) == invisible(line) && same_plane(prev, line)
+            });
+            if let Some(row) = candidates.next() && candidates.next().is_none() {
+                row.push(i);
+                continue;
+            }
+        }
         let joins = rows.last().and_then(|r| r.last()).and_then(|i| lines.get(*i)).is_some_and(|prev| {
             let gap = line.frame_rect()[0] - prev.frame_rect()[2];
             let rise = prev.frame_origin().1 - line.frame_origin().1;
@@ -637,4 +660,22 @@ mod commonest_edge_tests {
             assert_eq!(commonest_edge([on(150.0), on(120.0), on(120.0)].into_iter(), &own(152.0)), Some(120.0));
         }
     }
+}
+
+#[test]
+fn selection_joins_a_flush_suffix_across_an_interleaved_column_only() {
+    let doc = crate::tests::fixture_with_content(
+        "BT /F1 10 Tf 200 300 Td (AB) Tj ET BT /F1 10 Tf 20 300 Td (CD) Tj ET BT /F1 10 Tf 212 300 Td (-EF) Tj ET",
+    );
+    let mut lines = crate::text::text_lines(&doc, 0).unwrap();
+    assert_eq!(lines.len(), 3);
+    lines[0].text = "公园".into();
+    lines[2].text = "-西门".into();
+    let blocks = group_blocks(&lines);
+    assert_eq!(blocks.len(), 2);
+    assert_eq!(blocks[0].editor_text, "公园-西门");
+    assert_eq!(blocks[0].lines, [0, 2]);
+    assert_eq!(blocks[1].editor_text, "CD");
+    lines[2].text = "其他".into();
+    assert_eq!(group_blocks(&lines).len(), 3);
 }

@@ -76,7 +76,7 @@ impl Layers {
             Edit::UpdateContent { page, index, .. } | Edit::DeleteContent { page, index } | Edit::ReplaceImage { page, index, .. } => {
                 self.locked(*page, Target { kind: Kind::Added, index: *index })
             }
-            Edit::Batch { edits, .. } => edits.iter().any(|e| self.blocks(e)),
+            Edit::EditObjects { edits, .. } | Edit::Batch { edits, .. } => edits.iter().any(|e| self.blocks(e)),
             _ => false,
         }
     }

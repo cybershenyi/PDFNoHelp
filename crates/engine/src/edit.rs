@@ -759,6 +759,13 @@ pub enum Edit {
     Protect(Protection),
     /// Remove password security (needs the owner password).
     RemoveProtection,
+    /// One page selection. All indices refer to the original inventory, even if a
+    /// previous rewrite changed paragraph grouping or order.
+    EditObjects {
+        page: usize,
+        label: String,
+        edits: Vec<Edit>,
+    },
     /// Several edits applied as one undoable step (all or nothing).
     Batch {
         label: String,
