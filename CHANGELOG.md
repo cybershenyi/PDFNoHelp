@@ -1,12 +1,20 @@
 # PDF不求人 · PDFNoHelp 更新日志
 
-## 0.23.11
+## 0.23.11｜AI 局部修图与一键复制给 AI
 
 - **AI 图像工具**　Windows 和 Mac 均可在左侧面板创建选区，直接在 PDF 上框选局部，输入修图要求，调节边缘融合，选择新建图层或保留候选图。使用前请配置自己的服务商和密钥。
 - **一键复制给 AI**　点击顶栏 MCP，把当前文档的连接指令粘贴到已配置本机 MCP 的 AI 对话中。翻页、切换选区和保存后仍可继续。
 - **文字原位编辑**　修复部分横向表格中的横排文字误弹斜文字编辑框的问题，按 Esc 提交文字。移除编辑面板顶部多余的空行。
 - **更新提醒**　同一正式版本只自动提醒一次，仍可手动检查更新。
 - **Mac 快捷操作**　新增 PDF 压缩和访达服务入口，可从访达直接开始图片转 PDF 或压缩 PDF。
+
+### English
+
+- **AI image editing**　On Windows and Mac, choose your provider and enter your API key in the left panel. Select an area on the page, describe the edit, and adjust edge blending. Add the result as a new layer or save it to the gallery for review.
+- **Copy to AI**　Click MCP in the top bar and paste the instructions into an AI client connected to the local MCP server. You can keep using them after changing pages, selecting another area, or saving the document.
+- **Inline text editing**　Horizontal text in some landscape tables now opens in place. Press Esc to apply your changes. We also removed the empty row above the editing panel.
+- **Update notifications**　Automatic reminders appear only once per stable release. You can still check for updates manually.
+- **Mac shortcuts**　Compress PDFs in the app, or use Finder’s Services menu to convert images to PDF or compress a PDF.
 
 ## 0.23.10
 

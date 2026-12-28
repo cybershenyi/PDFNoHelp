@@ -206,9 +206,12 @@ fn title_bar(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         .trailing(|ui, _| {
             #[cfg(not(target_arch="wasm32"))]
             {
-                let response = ui.add_enabled(has_doc, egui::Button::new("MCP").frame(false));
-                response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button,has_doc,"复制给 AI"));
-                copy_ai |= response.on_hover_text("复制当前文档的 MCP 指令").on_disabled_hover_text("请先打开文档").clicked();
+                copy_ai |= Button::new("MCP")
+                    .variant(Variant::GHOST)
+                    .enabled(has_doc)
+                    .tooltip(if has_doc { "复制当前文档的 MCP 指令" } else { "请先打开文档" })
+                    .show(ui)
+                    .clicked();
             }
             if let Some(value) = quick_settings(ui, zh, theme, scale) {
                 choice = Some(value);

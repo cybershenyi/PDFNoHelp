@@ -800,10 +800,13 @@ pub fn dock(app: &mut PdfCraftApp, ui: &mut Ui) {
     if fixed {
         let ai = app.left == LeftPanel::Tool("ai-image");
         let width = (ui.available_width()*0.46).clamp(190.,480.);
+        let dark = crate::home::desk::dark(app, ui);
+        let fill = if dark { egui::Color32::from_rgb(37, 38, 41) } else { egui::Color32::WHITE };
         egui::Panel::left(if ai { "ai-sidebar" } else { "edit-sidebar" })
             .default_size(if ai { 324. } else { 270. }).size_range(190.0..=width)
-            .frame(egui::Frame::new().fill(ui.visuals().panel_fill))
+            .frame(egui::Frame::new().fill(fill))
             .show(ui, |ui| {
+                *ui.visuals_mut() = if dark { egui::Visuals::dark() } else { egui::Visuals::light() };
                 ui.horizontal(|ui| {
                     ui.set_min_height(34.);
                     ui.add_space(9.);
@@ -815,6 +818,14 @@ pub fn dock(app: &mut PdfCraftApp, ui: &mut Ui) {
                 ui.separator();
                 crate::panels::left_panel(app, ui);
             });
+    }
+    if fixed && toolbar && !Env::of(ui).direction.is_rtl() {
+        // The fixed sidebar is outside the dock, so its width isn't included in the dock columns.
+        let edge = ui.available_rect_before_wrap().left();
+        if let Some(rect) = toolbar_rect(&app.dock).filter(|rect| rect.left() < edge - 0.5) {
+            move_toolbar(app, rect.translate(egui::vec2(edge + TOOLBAR_INSET - rect.left(), 0.0)));
+            app.toolbar_margin = toolbar_rect(&app.dock).map(|r| (edge, r.left()));
+        }
     }
     refresh_specs(app, ui);
     let workspace = Arc::clone(&app.dock);
