@@ -25,14 +25,43 @@ fn fetch() -> Option<Release> {
     let mut response = agent.get(API).header("User-Agent", "PDFNoHelp").call().ok()?;
     parse(&response.body_mut().with_config().limit(1024 * 1024).read_to_string().ok()?)
 }
-fn skip_path() -> Option<std::path::PathBuf> {
-    Some(crate::settings::resolution().dir.as_ref()?.join("skipped-release.txt"))
+// Reserve a notice only when the dialog can actually be shown. Exclusive creation
+// also deduplicates simultaneous launches sharing the same settings directory.
+fn claim_notice(dir: Option<&std::path::Path>, version: &str, manual: bool) -> bool {
+    let Some(dir) = dir else { return manual };
+    if !manual && std::fs::read_to_string(dir.join("skipped-release.txt")).is_ok_and(|v| v.trim() == version) {
+        return false;
+    }
+    let notices = dir.join("release-notices");
+    let first = std::fs::create_dir_all(&notices)
+        .and_then(|_| std::fs::OpenOptions::new().write(true).create_new(true).open(notices.join(version)))
+        .is_ok();
+    first || manual
+}
+#[test]
+fn once_per_release() {
+    let dir = std::env::temp_dir().join(format!("pdfnohelp-notices-{}-{:?}", std::process::id(), std::thread::current().id()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = Some(dir.as_path());
+    std::fs::write(dir.join("skipped-release.txt"), "1.0.0").unwrap();
+    assert!(!claim_notice(path, "1.0.0", false));
+    assert!(claim_notice(path, "1.0.1", false));
+    assert!(!claim_notice(path, "1.0.1", false));
+    assert!(claim_notice(path, "1.0.1", true));
+    assert!(claim_notice(path, "1.0.2", true));
+    assert!(!claim_notice(path, "1.0.2", false));
+    assert!(claim_notice(path, "1.0.3", false));
+    assert!(!claim_notice(path, "1.0.1", false));
+    assert!(!claim_notice(None, "1.0.4", false));
+    assert!(claim_notice(None, "1.0.4", true));
+    std::fs::remove_dir_all(dir).unwrap();
 }
 #[derive(Default)]
 pub(crate) struct Checks {
     manual: bool,
     pending: Option<Receiver<Option<Release>>>,
     latest: Option<Release>,
+    awaiting_display: Option<bool>,
 }
 impl Checks {
     pub(crate) fn request(&mut self) {
@@ -68,10 +97,8 @@ impl crate::PdfCraftApp {
         let manual = std::mem::take(&mut checks.manual);
         match result {
             Some(r) if Version::parse(CURRENT).is_ok_and(|v| r.version > v) => {
-                let skipped = skip_path().and_then(|p| std::fs::read_to_string(p).ok());
-                if manual || skipped.as_deref() != Some(r.version.to_string().as_str()) {
-                    checks.latest = Some(r);
-                }
+                checks.latest = Some(r);
+                checks.awaiting_display = Some(manual);
             }
             Some(_) if manual => self.notify("已是最新版本"),
             None if manual => self.notify("未能连接 GitHub，请稍后重试"),
@@ -84,6 +111,12 @@ impl crate::PdfCraftApp {
         }
         let Some(checks) = &mut self.release_checks else { return };
         let Some(r) = &checks.latest else { return };
+        if let Some(manual) = checks.awaiting_display.take() {
+            if !claim_notice(crate::settings::resolution().dir.as_deref(), &r.version.to_string(), manual) {
+                checks.latest = None;
+                return;
+            }
+        }
         let mut action = 0;
         let dialog = egui::Modal::new(egui::Id::unique("pdfnohelp.release")).show(ctx, |ui| {
             ui.set_width((ctx.content_rect().width() - 60.).clamp(180., 460.));
@@ -106,11 +139,8 @@ impl crate::PdfCraftApp {
                 if ui.button("前往 GitHub 下载").clicked() {
                     action = 1;
                 }
-                if ui.button("稍后提醒").clicked() {
+                if ui.button("关闭").clicked() {
                     action = 2;
-                }
-                if ui.button("跳过此版本").clicked() {
-                    action = 3;
                 }
             });
         });
@@ -122,9 +152,6 @@ impl crate::PdfCraftApp {
             checks.latest = None;
             if action == 1 {
                 self.open_url(&format!("{}/tag/v{version}", super::updates::RELEASES_PAGE));
-            }
-            if action == 3 && !skip_path().is_some_and(|p| std::fs::write(p, version).is_ok()) {
-                self.notify("未能保存跳过设置");
             }
         }
     }

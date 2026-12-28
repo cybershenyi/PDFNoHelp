@@ -199,9 +199,17 @@ fn title_bar(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let zh = crate::i18n::Lang::from_pref(&app.language).code() == "zh-hans";
     let (theme, scale) = (app.theme_preference, app.ui_scale);
     let mut choice = None;
+    let mut copy_ai = false;
+    let has_doc = app.active_ids().is_some();
     let out = TitleBar::new()
         .surface(SurfaceKind::Background)
         .trailing(|ui, _| {
+            #[cfg(not(target_arch="wasm32"))]
+            {
+                let response = ui.add_enabled(has_doc, egui::Button::new("MCP").frame(false));
+                response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button,has_doc,"复制给 AI"));
+                copy_ai |= response.on_hover_text("复制当前文档的 MCP 指令").on_disabled_hover_text("请先打开文档").clicked();
+            }
             if let Some(value) = quick_settings(ui, zh, theme, scale) {
                 choice = Some(value);
             }
@@ -226,6 +234,8 @@ fn title_bar(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
             doc_tabs::strip(app, ui, Place::Main);
         })
         .output;
+    #[cfg(not(target_arch="wasm32"))]
+    if copy_ai { crate::handoff::copy(app); }
     if let Some(change) = choice {
         match change {
             QuickChoice::Language(code) => {

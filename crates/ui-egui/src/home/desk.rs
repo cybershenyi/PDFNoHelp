@@ -133,7 +133,7 @@ struct State {
 fn path() -> Option<std::path::PathBuf> {
     crate::settings::resolution().dir.as_ref().map(|d| d.join("favorite-pdfs.json"))
 }
-fn tools() -> [(&'static str, usize, C); 6] {
+fn tools() -> [(&'static str, usize, C); 6 + cfg!(target_os = "macos") as usize] {
     [
         (tr("编辑 PDF", "Edit PDF"), 7, C::from_rgb(49, 117, 246)),
         (tr("图片转 PDF", "Images to PDF"), 8, C::from_rgb(247, 143, 39)),
@@ -141,12 +141,14 @@ fn tools() -> [(&'static str, usize, C); 6] {
         (tr("组织页面", "Pages"), 10, C::from_rgb(134, 87, 237)),
         (tr("合并 PDF", "Merge PDF"), 11, C::from_rgb(22, 178, 133)),
         (tr("识别文字", "OCR"), 12, C::from_rgb(23, 154, 217)),
+        #[cfg(target_os="macos")]
+        (tr("压缩 PDF", "Compress PDF"), 11, C::from_rgb(15,155,167)),
     ]
 }
 pub(crate) fn choose(app: &mut PdfCraftApp, ctx: &Context, i: usize) {
     match i {
-        1 if cfg!(target_os = "macos") => {
-            let result = std::env::current_exe().and_then(|exe| std::process::Command::new(exe.with_file_name("PDFSoloImages")).spawn());
+        1 | 6 if cfg!(target_os = "macos") => {
+            let result = std::env::current_exe().and_then(|exe| std::process::Command::new(exe.with_file_name("PDFSoloImages")).args((i==6).then_some("--compress")).spawn());
             match result {
                 Ok(mut child) => {
                     std::thread::spawn(move || {
@@ -298,7 +300,7 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut Ui) {
                             ui.horizontal_wrapped(|ui| {
                                 let (shield, _) = ui.allocate_exact_size(vec2(15., 15.), Sense::hover());
                                 icon(ui, 15, shield.center(), 15., t.sub);
-                                ui.label(egui::RichText::new(tr("本地处理，文件无需上传", "Files stay on your device")).size(13.).color(t.sub));
+                                ui.label(egui::RichText::new(tr("常规编辑在本地完成", "Standard edits stay local")).size(13.).color(t.sub));
                             });
                             if stacked {
                                 ui.label(egui::RichText::new(build).size(12.).color(t.sub));
@@ -354,8 +356,8 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut Ui) {
                     {
                         st.tab = 3;
                     }
-                    let n = if width >= 630. {
-                        6
+                    let n = if width >= 740. {
+                        tools().len()
                     } else if width >= 330. {
                         3
                     } else {
@@ -642,6 +644,16 @@ pub(crate) fn document_bar(app: &mut PdfCraftApp, ui: &mut Ui, ready: bool) -> (
             app.execute(ui.ctx(), "solo.stamp");
         }
         x += sw + 3.;
+    }
+    #[cfg(any(target_os="macos",windows))]
+    if w > 440. {
+        let size = if compact { 50. } else { 112. };
+        if button(ui,slot(x,size),8,tr("AI 图像工具","AI Image"),t,u8::from(app.left == crate::state::LeftPanel::Tool("ai-image") && app.left_open())){
+            crate::ai::open(ui.ctx());
+            app.left = crate::state::LeftPanel::Tool("ai-image");
+            app.set_left_open(true);
+        }
+        x+=size+3.;
     }
     let gap = if w < 624. {
         34.

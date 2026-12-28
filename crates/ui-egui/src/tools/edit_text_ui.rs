@@ -863,6 +863,20 @@ fn paragraph_box(xf: &PageXform, info: &DocInfo, page: usize, block: &pdfcraft_e
     text_box(xf, info, page, block)
 }
 
+fn needs_angle_editor(angle: f64, page: u16, view: u16) -> bool {
+    let visible = angle - page as f64 - f64::from(view);
+    (visible - (visible / 360.).round() * 360.).abs() > 0.01
+}
+
+#[test]
+fn horizontal_after_page_rotation() {
+    assert!(!needs_angle_editor(90., 90, 0));
+    assert!(!needs_angle_editor(-90., 270, 0));
+    assert!(!needs_angle_editor(0., 270, 90));
+    assert!(needs_angle_editor(100., 90, 0));
+    assert!(needs_angle_editor(90., 0, 0));
+}
+
 /// A paragraph's text rect on screen with a little room around it, whether or not it is offered.
 fn text_box(xf: &PageXform, info: &DocInfo, page: usize, block: &pdfcraft_engine::TextBlock) -> Rect {
     xf.user_rect(info, page, block.rect.map(|v| v as f32)).expand(2.0)
@@ -1002,7 +1016,7 @@ pub(crate) fn page_parts(
                         .stacked(u32::MAX - bounds.area().to_bits()).cursor(cursor));
                 }
             }
-            let shape = if blocks[block].rotation.abs() > 0.01 {
+            let shape = if needs_angle_editor(blocks[block].rotation, info.pages[page].rotation, geo.rotation) {
                 HitShape::Polygon(crate::layer_edit::quad(&xf, info, page, &blocks[block]))
             } else if adding_text || !upright {
                 HitShape::Rect(reach)
@@ -1050,7 +1064,7 @@ pub(crate) fn paragraph_press(session: &mut PageSession, doc: &pdfcraft_engine::
     }
     let PressPhase::Release { start, pos, click, .. } = &press.phase else { return None };
     if *click {
-        if let Some(b) = blocks_of(session, doc, page).get(block).filter(|b| b.rotation.abs() > 0.01) {
+        if let Some(b) = blocks_of(session, doc, page).get(block).filter(|b| needs_angle_editor(b.rotation, doc.info.pages[page].rotation, geo.rotation)) {
             if session.line_editor.as_ref().is_some_and(|e| e.has_changes()) {
                 return take_paragraph_edit(session);
             }
@@ -1133,7 +1147,7 @@ fn open_editor(session: &mut PageSession, doc: &pdfcraft_engine::Document, page:
     let source_lines = doc.text_lines(page);
     let text = l.editor_text.clone();
     // Screen pixels per point, from the box's width.
-    let scale = (b.width() - 4.0) / ((l.rect[2] - l.rect[0]).max(1.0) as f32);
+    let scale = xf.zoom();
     // How far the editor box may grow: a single-line paragraph's rewrite grows to the
     // page's right edge, a multi-line paragraph rewraps to its own width.
     let right = xf.rect.right().min(geo.viewport.right()) - 6.0;
@@ -1596,7 +1610,7 @@ fn editor_session(
     // while the format panel was open.
     ed.rect = xf.user_rect(info, ed.page, ed.source_rect);
     ed.max_width = ed.rect.width();
-    let scale = (ed.rect.width() / (ed.source_rect[2] - ed.source_rect[0]).abs().max(0.01)).max(0.01);
+    let scale = xf.zoom().max(0.01);
     ed.size = (ed.look.size as f32 * scale).clamp(1.0, 300.0);
     let text_color = color32(ed.look.color);
     // A one-row draft grows toward the page's right edge.
@@ -1623,9 +1637,7 @@ fn editor_session(
     let fresh = std::mem::replace(&mut ed.focus, false);
     let (output, galley) = {
         let mut host = ParagraphHost { ctx: &ctx, ed: &mut *ed, faces: &faces, view: body.view, scale, width, origin, galley: None };
-        // Escape cancels and selects the paragraph's box (Acrobat); ⌘Enter and a press on the page
-        // background apply.
-        let editor = TextEditor::new(tl!("Text editing line").to_string(), &mut host, Bind::bound(&mut selection)).esc_commits(false);
+        let editor = TextEditor::new(tl!("Text editing line").to_string(), &mut host, Bind::bound(&mut selection)).esc_commits(true);
         // The focus reveal and hit area must stay on this page, even when the paragraph extends beyond it.
         let output = if fresh { editor.request_focus(FocusRequest::Take) } else { editor }.show_at(ui, editor_rect);
         (output, host.galley())

@@ -543,6 +543,7 @@ impl DockSpecs {
         } else {
             // The panel is headed by what it shows: the tool's name, or All tools (production's heading).
             match app.left {
+                LeftPanel::Tool("ai-image") => "AI 图像工具",
                 LeftPanel::Tool(id) => super::catalog::group(id).map_or_else(|| crate::i18n::t("All tools"), |g| crate::i18n::t(g.label)),
                 _ => crate::i18n::t("All tools"),
             }
@@ -793,6 +794,28 @@ pub fn dock(app: &mut PdfCraftApp, ui: &mut Ui) {
     if toolbar {
         restore_toolbar_steps(app, ui);
     }
+    // The fixed editor sidebar needs a single header, without the dock column grip above it.
+    let fixed = active && !bare && !read && !expanded && !organizing && app.left_open()
+        && matches!(app.left, LeftPanel::Tool("edit" | "ai-image"));
+    if fixed {
+        let ai = app.left == LeftPanel::Tool("ai-image");
+        let width = (ui.available_width()*0.46).clamp(190.,480.);
+        egui::Panel::left(if ai { "ai-sidebar" } else { "edit-sidebar" })
+            .default_size(if ai { 324. } else { 270. }).size_range(190.0..=width)
+            .frame(egui::Frame::new().fill(ui.visuals().panel_fill))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.set_min_height(34.);
+                    ui.add_space(9.);
+                    ui.strong(if ai { "AI 图像工具" } else { crate::i18n::t("Edit PDF") });
+                    if !ai { IconButton::command(IconId::new("settings"), "app.preferences").show(ui); }
+                    IconButton::command(IconId::new("chevron_left"), "tools.all").show(ui);
+                    if ui.button("×").clicked() { app.set_left_open(false); }
+                });
+                ui.separator();
+                crate::panels::left_panel(app, ui);
+            });
+    }
     refresh_specs(app, ui);
     let workspace = Arc::clone(&app.dock);
     // The rail lists the Accessibility Checker once the document has a report, and Search and Compare only while
@@ -813,7 +836,7 @@ pub fn dock(app: &mut PdfCraftApp, ui: &mut Ui) {
         PanelId::Document => true,
         PanelId::Toolbar => toolbar,
         _ if bare => false,
-        PanelId::Tools => !read && !expanded,
+        PanelId::Tools => !read && !expanded && !fixed,
         _ => active && !expanded && listed(panel),
     };
     // A reset places the toolbar by the page's edge on a pass that shows the toolbar and the Tools pane: a document that

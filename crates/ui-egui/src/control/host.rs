@@ -41,7 +41,7 @@ impl crate::PdfCraftApp {
             .enumerate()
             .filter_map(|(i, v)| {
                 let d = self.session.get(v.id)?;
-                Some(json!({ "tab": i, "doc": v.id.0, "name": d.name, "path": d.path, "pages": d.info.pages.len(), "dirty": d.dirty, "active": self.active == Some(i) }))
+                Some(json!({ "tab": i, "doc": v.id.0, "document": crate::handoff::document(v.id.0), "name": d.name, "path": d.path, "pages": d.info.pages.len(), "dirty": d.dirty, "active": self.active == Some(i) }))
             })
             .collect();
         #[cfg(not(target_arch = "wasm32"))]
@@ -72,6 +72,7 @@ impl crate::PdfCraftApp {
             "pending_opens": pending_opens,
             "active": active.map(|v| json!({
                 "doc": v.id.0,
+                "document": crate::handoff::document(v.id.0),
                 "page": v.current() + 1,
                 "zoom_percent": (v.view.zoom * 100.0).round(),
                 "fit": format!("{:?}", v.view.fit),

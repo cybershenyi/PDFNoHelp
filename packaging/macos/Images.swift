@@ -476,7 +476,16 @@ struct Studio: View {
     group.notify(queue: .main) { library.add(files.keys.sorted().compactMap { files[$0] }) }
     return true
   }
+  @State private var loadedFiles = false
   var body: some View {
+    contentForImages.onAppear {
+      if !loadedFiles && CommandLine.arguments.dropFirst().first == "--images" {
+        loadedFiles = true
+        library.add(serviceURLs)
+      }
+    }
+  }
+  var contentForImages: some View {
     HStack(spacing: 0) {
       ZStack {
         Color(NSColor.windowBackgroundColor)
@@ -531,7 +540,13 @@ final class Delegate: NSObject, NSApplicationDelegate {
   }
   @NSApplicationDelegateAdaptor(Delegate.self) var delegate
   var body: some Scene {
-    WindowGroup("图片转 PDF · PDF不求人") { Studio() }.commands { CommandGroup(replacing: .newItem) {} }
+    WindowGroup(CommandLine.arguments.dropFirst().first == "--compress" ? "压缩 PDF · PDF不求人" : "图片转 PDF · PDF不求人") {
+      if CommandLine.arguments.dropFirst().first == "--compress" { CompressionView() }
+      else { Studio() }
+    }.commands { CommandGroup(replacing: .newItem) {} }
   }
 }
 #endif
+
+private let serviceFilePrefix = "--file="
+let serviceURLs = CommandLine.arguments.dropFirst(2).filter { $0.hasPrefix(serviceFilePrefix) }.map {URL(fileURLWithPath:String($0.dropFirst(serviceFilePrefix.count)))}

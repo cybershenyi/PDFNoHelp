@@ -858,6 +858,10 @@ impl eframe::App for PdfCraftApp {
         let ctx = ui.ctx().clone();
         let scope = self.agent_scope();
         crate::agent_scope::confine(scope.as_ref(), || self.guarded_frame(&ctx, |app| app.ui_unguarded(ui)));
+        #[cfg(target_os="macos")]
+        pdfcraft_export_panel::services();
+        #[cfg(any(target_os="macos",windows))]
+        crate::ai::show(self,&ctx,None);
         self.settle_agent_input(&ctx);
         self.end_ui();
         if !self.frame_panicked

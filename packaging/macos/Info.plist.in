@@ -4,6 +4,21 @@
      @SHORT_VERSION@ (numeric X.Y.Z) and @BUILD_SHA@. -->
 <plist version="1.0">
 <dict>
+  <key>NSServices</key><array><dict>
+    <key>NSMenuItem</key><dict><key>default</key><string>PDF不求人 · 图片转 PDF</string></dict>
+    <key>NSMessage</key><string>pdfImages</string>
+    <key>NSPortName</key><string>PDF不求人</string>
+    <key>NSSendTypes</key><array><string>NSFilenamesPboardType</string></array>
+    <key>NSSendFileTypes</key><array><string>public.image</string></array>
+    <key>NSRequiredContext</key><dict><key>NSTextContent</key><string>FilePath</string></dict>
+  </dict><dict>
+    <key>NSMenuItem</key><dict><key>default</key><string>PDF不求人 · 压缩 PDF</string></dict>
+    <key>NSMessage</key><string>pdfCompress</string>
+    <key>NSPortName</key><string>PDF不求人</string>
+    <key>NSSendTypes</key><array><string>NSFilenamesPboardType</string></array>
+    <key>NSSendFileTypes</key><array><string>com.adobe.pdf</string></array>
+    <key>NSRequiredContext</key><dict><key>NSTextContent</key><string>FilePath</string></dict>
+  </dict></array>
   <key>CFBundleDevelopmentRegion</key>
   <string>en</string>
   <!-- UI translations are embedded in Rust; declare them for AppKit's system dialogs (open and

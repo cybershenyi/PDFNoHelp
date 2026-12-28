@@ -75,6 +75,8 @@ pub fn left_panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         // Organize pages has its own panel whenever the grid shows (with a document open).
         _ if app.active.is_some() && crate::organize_panel::showing(app) => crate::organize_panel::panel(app, ui),
         LeftPanel::AllTools => all_tools(app, ui),
+        #[cfg(any(target_os="macos",windows))]
+        LeftPanel::Tool("ai-image") => crate::ai::show(app, &ui.ctx().clone(), Some(ui)),
         LeftPanel::Tool(id) => match catalog::group(id) {
             Some(g) => tool_detail(app, ui, g),
             None => app.left = LeftPanel::AllTools,

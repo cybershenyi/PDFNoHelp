@@ -188,7 +188,8 @@ pub(super) fn editor_job(
     job.wrap.max_width = if (text == ed.original && ed.look == ed.look0 && ed.extras == ed.extras0)
         || (ed.anchor_rows && !ed.multiline && !text.contains('\n')) { f32::INFINITY } else { width };
     if let Some((block, lines)) = &ed.source {
-        let lefts: Vec<_> = block.rows.iter().filter_map(|r| r.first().and_then(|i| lines.get(*i)).map(|l| l.rect[0])).collect();
+        let bounds = upright(block.rect, block.rotation);
+        let lefts: Vec<_> = block.rows.iter().filter_map(|r| r.first().and_then(|i| lines.get(*i)).map(|l| upright(l.rect,block.rotation)[0])).collect();
         let left_span = lefts.iter().copied().fold(f64::NEG_INFINITY, f64::max) - lefts.iter().copied().fold(f64::INFINITY, f64::min);
         let centered = block.rows.len() > 1
             && left_span > block.size * 0.5
@@ -196,9 +197,9 @@ pub(super) fn editor_job(
                 let rect = row
                     .iter()
                     .filter_map(|i| lines.get(*i))
-                    .map(|l| l.rect)
+                    .map(|l| upright(l.rect,block.rotation))
                     .reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]);
-                rect.is_some_and(|r| ((r[0] + r[2] - block.rect[0] - block.rect[2]) / 2.0).abs() < block.size)
+                rect.is_some_and(|r| ((r[0] + r[2] - bounds[0] - bounds[2]) / 2.0).abs() < block.size)
             });
         if centered {
             job.halign = egui::Align::Center;
@@ -235,7 +236,8 @@ pub(super) fn editor_job(
                 font.family = face.family();
             }
             let native_width = ctx.fonts_mut(|f| f.layout_no_wrap(line.text.clone(), font.clone(), Color32::BLACK).size().x);
-            let target_width = ((line.rect[2] - line.rect[0]) * look.size / base.max(0.01)) as f32 * scale;
+            let run = upright(line.rect,block.rotation);
+            let target_width = ((run[2] - run[0]) * look.size / base.max(0.01)) as f32 * scale;
             let spacing = if original_face { (target_width - native_width) / line.text.chars().count().saturating_sub(1).max(1) as f32 } else { 0.0 };
             job.append(
                 text.get(range).unwrap_or_default(),
@@ -279,6 +281,7 @@ pub(super) fn editor_galley(
     job.halign = egui::Align::LEFT;
     let mut galley = ctx.fonts_mut(|fonts| fonts.layout_job(job));
     let Some((block, lines)) = &ed.source else { return galley };
+    let bounds = upright(block.rect, block.rotation);
     let sources: Vec<_> = block
         .rows
         .iter()
@@ -287,9 +290,10 @@ pub(super) fn editor_galley(
             let rect = row
                 .iter()
                 .filter_map(|i| lines.get(*i))
-                .map(|l| l.rect)
+                .map(|l| upright(l.rect,block.rotation))
                 .reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])])?;
-            Some((first.baseline()[1], rect))
+            let [x,y] = first.baseline();
+            Some((upright([x,y,x,y],block.rotation)[1], rect))
         })
         .collect();
     let Some((first_baseline, first_rect)) = sources.first().copied() else { return galley };
@@ -321,12 +325,12 @@ pub(super) fn editor_galley(
         let ratio = if changed_size { ed.look.size / ed.look0.size.max(0.01) } else { 1.0 };
         let ascent = (source_rect[3] - sources.get(index).map_or(last_baseline, |s| s.0)) as f32 * scale * ratio as f32;
         let descent = (sources.get(index).map_or(last_baseline, |s| s.0) - source_rect[1]) as f32 * scale * ratio as f32;
-        let base_y = (block.rect[3] - baseline) as f32 * scale;
+        let base_y = (bounds[3] - baseline) as f32 * scale;
         let row = Arc::make_mut(&mut placed.row);
         placed.pos.y = base_y - ascent;
         let free = (width - row.size.x).max(0.0);
         placed.pos.x = if ed.anchor_rows {
-            let left = (source_rect[0] - block.rect[0]) as f32 * scale;
+            let left = (source_rect[0] - bounds[0]) as f32 * scale;
             let delta = (source_rect[2] - source_rect[0]) as f32 * scale - row.size.x;
             left + match own.unwrap_or(ed.look.align) {
                 pdfcraft_engine::TextAlign::Center => delta * 0.5,
@@ -338,7 +342,7 @@ pub(super) fn editor_galley(
             Some(pdfcraft_engine::TextAlign::Right) => free,
             Some(pdfcraft_engine::TextAlign::Left | pdfcraft_engine::TextAlign::Justify) => 0.0,
             None if centered => (width - row.size.x) / 2.0,
-            None => (source_rect[0] - block.rect[0]) as f32 * scale,
+            None => (source_rect[0] - bounds[0]) as f32 * scale,
         }};
         for glyph in &mut row.glyphs {
             let dy = ascent - glyph.pos.y;
@@ -489,5 +493,15 @@ fn place_on_source_words(g: &mut egui::Galley, block: &pdfcraft_engine::TextBloc
             }
         }
         row.size.x = row.glyphs.iter().map(|g| g.pos.x + g.advance_width).fold(row.size.x.min(0.0), f32::max);
+    }
+}
+
+// Project source boxes and baselines into the horizontal text axes for layout only.
+fn upright([x,y,r,t]: [f64;4], angle: f64) -> [f64;4] {
+    match ((angle / 90.).round() as i32).rem_euclid(4) {
+        1 => [y,-r,t,-x],
+        2 => [-r,-t,-x,-y],
+        3 => [-t,x,-y,r],
+        _ => [x,y,r,t],
     }
 }

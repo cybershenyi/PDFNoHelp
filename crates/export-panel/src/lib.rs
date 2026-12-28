@@ -14,3 +14,9 @@ pub fn show(path: &Path, preview: Option<&[u8]>, width: usize, height: usize, da
     // the NUL-terminated path and validated RGBA bytes before returning.
     unsafe { pdf_show_export(path.as_ptr(), pixels.map_or(std::ptr::null(), |p| p.as_ptr()), width, height, dark, zh) }
 }
+
+pub fn services() {
+    unsafe extern "C" {fn pdf_services();}
+    // SAFETY: the provider checks the main thread and registers only once.
+    unsafe {pdf_services()}
+}

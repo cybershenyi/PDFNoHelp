@@ -163,7 +163,12 @@ cp "$WORK/bin/pdfcraft" "$APP/Contents/MacOS/$APP_NAME"
 # The CLI too, beside the app: the ArtCraft Launcher finds `pdfcraft-cli` next to the app's
 # executable and registers `pdfcraft-cli mcp` for agents.
 cp "$WORK/bin/pdfcraft-cli" "$APP/Contents/MacOS/pdfcraft-cli"
-cp "$ROOT/assets/app-icon/pdfsolo/app.icns" "$APP/Contents/Resources/$APP_NAME.icns"
+if [[ -n "${PDFNOHELP_BETA:-}" ]]; then
+  env -i PATH=/usr/bin:/bin HOME="$HOME" /usr/bin/xcrun swift "$HERE/BetaIcon.swift" "$ROOT/assets/app-icon/pdfsolo/app-1024.png" "$WORK/Beta.iconset"
+  /usr/bin/iconutil -c icns "$WORK/Beta.iconset" -o "$APP/Contents/Resources/$APP_NAME.icns"
+else
+  cp "$ROOT/assets/app-icon/pdfsolo/app.icns" "$APP/Contents/Resources/$APP_NAME.icns"
+fi
 # Required embedded-font notices are independent of optional font inputs.
 cp "$ROOT/NOTICE" "$APP/Contents/Resources/NOTICE"
 # The standard About panel (PdfCraft menu > About PdfCraft) shows Credits.rtf under the version:
@@ -178,6 +183,7 @@ sed -e "s/@VERSION@/$SHORT_VERSION/g" -e "s/@SHORT_VERSION@/$DISPLAY_VERSION/g" 
   "$HERE/Info.plist.in" >"$APP/Contents/Info.plist"
 if [[ -n "${PDFNOHELP_BETA:-}" ]]; then
   plist="$APP/Contents/Info.plist"
+  for i in 0 1; do plutil -replace "NSServices.$i.NSPortName" -string "$APP_NAME" "$plist"; done
   for key in CFBundleExecutable CFBundleIconFile; do plutil -replace "$key" -string "$APP_NAME" "$plist"; done
   plutil -replace CFBundleIdentifier -string "$BUNDLE_ID" "$plist"
   plutil -replace CFBundleShortVersionString -string "$SHORT_VERSION" "$plist"
@@ -214,7 +220,7 @@ sign --options runtime --identifier "$BUNDLE_ID.vision" "$APP/Contents/MacOS/pdf
 swift_flags=()
 for arch in $want_archs; do
   env -i PATH=/usr/bin:/bin HOME="$HOME" /usr/bin/xcrun swiftc -parse-as-library -target "$arch-apple-macosx11.0" \
-    -module-cache-path "$CARGO_TARGET_DIR/solo-swift-modules" "$HERE/Images.swift" -o "$WORK/bin/Images-$arch"
+    -module-cache-path "$CARGO_TARGET_DIR/solo-swift-modules" "$HERE/Images.swift" "$HERE/Compress.swift" -o "$WORK/bin/Images-$arch"
   swift_flags+=("$WORK/bin/Images-$arch")
 done
 lipo -create "${swift_flags[@]}" -output "$APP/Contents/MacOS/PDFSoloImages"

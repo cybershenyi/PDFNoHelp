@@ -143,3 +143,34 @@ bool pdf_show_export(const char *path, const unsigned char *pixels, size_t w, si
     view.timer = [NSTimer scheduledTimerWithTimeInterval:.12 target:view selector:@selector(tick:) userInfo:nil repeats:YES];
     return true;
 }
+
+@interface PDFFileServices : NSObject
+@end
+@implementation PDFFileServices
+- (void)launch:(NSString *)mode pasteboard:(NSPasteboard *)pb error:(NSString **)error {
+    NSArray *urls = [pb readObjectsForClasses:@[NSURL.class] options:@{NSPasteboardURLReadingFileURLsOnlyKey:@YES}];
+    NSArray *paths = urls.count ? [urls valueForKey:@"path"] : [pb propertyListForType:@"NSFilenamesPboardType"];
+    if (!paths.count) { if(error) *error=@"没有选中文件"; return; }
+    NSTask *job = [NSTask new];
+    job.executableURL = [[NSBundle.mainBundle.executableURL URLByDeletingLastPathComponent] URLByAppendingPathComponent:@"PDFSoloImages"];
+    NSMutableArray *args = [NSMutableArray arrayWithObject:mode];
+    for (NSString *path in paths) [args addObject:[@"--file=" stringByAppendingString:path]];
+    job.arguments = args;
+    NSError *err=nil;
+    if (![job launchAndReturnError:&err] && error) *error = err.localizedDescription;
+}
+- (void)pdfImages:(NSPasteboard *)pb userData:(NSString *)data error:(NSString **)error {
+    [self launch:@"--images" pasteboard:pb error:error];
+}
+- (void)pdfCompress:(NSPasteboard *)pb userData:(NSString *)data error:(NSString **)error {
+    [self launch:@"--compress" pasteboard:pb error:error];
+}
+@end
+
+void pdf_services(void) {
+    static PDFFileServices *provider;
+    if (!NSThread.isMainThread || provider) return;
+    provider = [PDFFileServices new];
+    NSApp.servicesProvider = provider;
+    NSUpdateDynamicServices();
+}

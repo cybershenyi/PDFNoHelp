@@ -1055,7 +1055,7 @@ fn draft_session(
     let mut selection = draft.selection.unwrap_or_else(|| TextSelection::caret_at(draft.text.chars().count()));
     let mut host = AddedTextHost { draft, ctx: ctx.clone(), view: body.view, layout, laid_out: None };
     let paper = Rect::from_min_size(at, egui::vec2(width, host.galley().rect.height() + INSET.y * 2.0));
-    let editor = TextEditor::new(tl!("Added text"), &mut host, Bind::bound(&mut selection)).esc_commits(false).id(editor_id);
+    let editor = TextEditor::new(tl!("Added text"), &mut host, Bind::bound(&mut selection)).esc_commits(true).id(editor_id);
     let output = if fresh { editor.request_focus(FocusRequest::Take) } else { editor }.show_at(ui, paper);
     let ended = output.ended.filter(|end| !(fresh && *end == EditorEnd::Commit));
     let galley = host.galley();
