@@ -69,6 +69,7 @@ const ICONS: &[(&str, &[u8])] = &[
     icon!("list-checks"),
     icon!("maximize"),
     icon!("message-circle-reply"),
+    icon!("mcp-prompt"),
     icon!("message-square-plus"),
     icon!("message-square-quote"),
     icon!("message-square-text"),

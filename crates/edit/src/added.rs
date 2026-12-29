@@ -15,6 +15,8 @@ use unicode_bidi::{Level, ParagraphBidiInfo};
 use crate::{EditError, MarkKind, check, contents, matrix_number, n, page_list, place_tagged};
 
 mod draw;
+mod seal;
+pub use seal::SealGeometry;
 mod layout;
 mod store;
 mod types;

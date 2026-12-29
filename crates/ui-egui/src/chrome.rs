@@ -207,6 +207,7 @@ fn title_bar(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
             #[cfg(not(target_arch="wasm32"))]
             {
                 copy_ai |= Button::new("MCP")
+                    .icon(IconId::new("mcp-prompt"))
                     .variant(Variant::GHOST)
                     .enabled(has_doc)
                     .tooltip(if has_doc { "复制当前文档的 MCP 指令" } else { "请先打开文档" })

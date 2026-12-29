@@ -10,7 +10,7 @@ struct Draft {
     tone: Tone,
     zoom: f32,
     pan: Vec2,
-    square: bool,
+    name_stamp: bool,
     angle: f64,
     offset: egui::Vec2,
     live: bool,
@@ -34,7 +34,7 @@ impl Default for Draft {
             tone: Tone::default(),
             zoom: 1.,
             pan: Vec2::ZERO,
-            square: false,
+            name_stamp: false,
             size: 4.2,
             multiply: true,
             fixed: false,
@@ -121,9 +121,18 @@ fn load(app: &mut PdfCraftApp, ctx: &egui::Context, key: Id, mut d: Draft, bytes
                 d.preview_page = None;
                 d.tone = Tone::default();
                 d.angle = 0.;
-                d.size = if d.square { 2. } else { 4.2 };
+                d.size = if d.name_stamp { 2. } else { 4.2 };
             }
+            let position = d.preview_page.filter(|_| d.live).and_then(|page| {
+                let (_, id) = app.active_ids()?;
+                let p = app.session.get(id)?.info.pages.get(page)?;
+                let wh = vec2(p.width, p.height);
+                Some((wh, d.center(wh)))
+            });
             d.original = Some(img);
+            if let Some((wh, center)) = position {
+                d.place(wh, center);
+            }
             d.refresh(ctx);
             d.live = true;
             ctx.data_mut(|m| m.insert_temp(key, d));
@@ -202,7 +211,7 @@ impl Draft {
             original: self.original.clone(),
             image: self.image.clone(),
             tone: self.tone,
-            square: self.square,
+            name_stamp: self.name_stamp,
             angle: self.angle,
             size: self.size,
             multiply: self.multiply,
@@ -237,19 +246,22 @@ impl Draft {
         self.live = true;
     }
 
-    fn side(&self) -> f64 {
-        self.size * 72. / 2.54
+    fn geometry(&self) -> pdfcraft_engine::SealGeometry {
+        let pixels = self.original.as_ref().map(SignatureImage::size).unwrap_or([1, 1]);
+        pdfcraft_engine::SealGeometry::new(pixels, self.size * 72. / 2.54, self.angle)
     }
-    fn span(&self) -> f64 {
-        let (s, c) = self.angle.to_radians().sin_cos();
-        self.side() * (s.abs() + c.abs())
+    fn dimensions(&self) -> Vec2 {
+        self.geometry().size.map(|v| v as f32).into()
+    }
+    fn span(&self) -> Vec2 {
+        self.geometry().bounds.map(|v| v as f32).into()
     }
     fn center(&self, wh: Vec2) -> Vec2 {
-        let free = (wh - Vec2::splat(self.span() as f32)).max(Vec2::ZERO);
+        let free = (wh - self.span()).max(Vec2::ZERO);
         wh * 0.5 + free * (self.anchor - Vec2::splat(0.5))
     }
     fn place(&mut self, wh: Vec2, center: Vec2) {
-        let span = Vec2::splat(self.span() as f32);
+        let span = self.span();
         self.anchor = ((center - span * 0.5) / (wh - span).max(Vec2::splat(0.001))).clamp(Vec2::ZERO, Vec2::splat(1.));
         self.live = true;
     }
@@ -257,7 +269,7 @@ impl Draft {
         if let Some((_, plain, _)) = &self.image {
             let tex = blend.as_ref().unwrap_or(plain);
             let mut mesh = egui::Mesh::with_texture(tex.id());
-            mesh.add_rect_with_uv(Rect::from_center_size(center, Vec2::splat(self.side() as f32 * scale)), UV, Color32::WHITE);
+            mesh.add_rect_with_uv(Rect::from_center_size(center, self.dimensions() * scale), UV, Color32::WHITE);
             mesh.rotate(egui::emath::Rot2::from_angle((self.angle as f32 + turn as f32).to_radians()), center);
             painter.add(egui::Shape::mesh(mesh));
         }
@@ -418,20 +430,23 @@ pub(super) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> bool {
         let prev = d.clone();
         ui.horizontal(|ui| {
             let width = (ui.available_width() - 5.) / 2.;
-            for (square, label) in [(false, tr("圆章", "Round")), (true, tr("方形人名章", "Square"))] {
-                if ui.add_sized([width, 30.], egui::Button::new(label).selected(d.square == square).corner_radius(7)).clicked() && d.square != square
+            for (name_stamp, label) in [(false, tr("常规章", "Standard")), (true, tr("人名章", "Name stamp"))] {
+                if ui.add_sized([width, 30.], egui::Button::new(label).selected(d.name_stamp == name_stamp).corner_radius(7)).clicked() && d.name_stamp != name_stamp
                 {
-                    d.square = square;
-                    d.size = if square { 2. } else { 4.2 };
+                    d.name_stamp = name_stamp;
+                    d.size = if name_stamp { 2. } else { 4.2 };
                 }
             }
         });
         ui.horizontal(|ui| {
-            ui.add_sized([68., 23.], egui::Label::new(if d.square { tr("边长", "Side") } else { tr("直径", "Diameter") }));
+            ui.add_sized([68., 23.], egui::Label::new(tr("长边", "Long edge")));
             ui.add_sized([85., 23.], egui::DragValue::new(&mut d.size).speed(0.01).range(0.1..=50.).fixed_decimals(2).suffix(" cm"));
         });
-        if d.square {
-            ui.small(tr("建议边长 1.5–2.5 厘米", "Suggested 1.5–2.5 cm"));
+        if d.original.is_some() {
+            let [w, h] = d.geometry().size.map(|pt| pt * 2.54 / 72.);
+            ui.small(format!("{}  {w:.2} × {h:.2} cm", tr("等比缩放", "Keep proportions")));
+        } else if d.name_stamp {
+            ui.small(tr("建议长边 1.5–2.5 厘米", "Suggested 1.5–2.5 cm"));
         }
         ui.horizontal_wrapped(|ui| {
             ui.add_sized([68., 23.], egui::Label::new(tr("旋转角度", "Angle")));
@@ -554,7 +569,8 @@ pub(super) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> bool {
             painter.rect_stroke(page, 1., Stroke::new(1., Color32::from_gray(205)), egui::StrokeKind::Inside);
         }
         let center = page.min + d.center(wh) * scale;
-        let radius = d.side() as f32 * scale / 2.;
+        let half = d.dimensions() * (scale / 2.);
+        let radius = half.y;
         let handle = |a: f64| center + Vec2::angled(a.to_radians() as f32 - std::f32::consts::FRAC_PI_2) * (radius - 4.).max(2.);
         let knob = ui.interact(Rect::from_center_size(handle(d.angle), Vec2::splat(14.)).intersect(preview), key.with("turn"), Sense::drag());
         if knob.dragged_by(egui::PointerButton::Primary)
@@ -567,7 +583,8 @@ pub(super) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> bool {
         {
             if resp.drag_started() || resp.clicked() {
                 let start = ui.input(|v| v.pointer.press_origin()).unwrap_or(at);
-                d.offset = if !resp.clicked() && center.distance(start) < radius { start - center } else { Vec2::ZERO };
+                let local = egui::emath::Rot2::from_angle(-d.angle.to_radians() as f32) * (start - center);
+                d.offset = if !resp.clicked() && local.x.abs() <= half.x && local.y.abs() <= half.y { start - center } else { Vec2::ZERO };
             }
             d.place(wh, (at - page.min - d.offset) / scale);
         }
@@ -663,19 +680,19 @@ fn apply_stamp(app: &mut PdfCraftApp, ctx: &egui::Context, id: pdfcraft_engine::
         return false;
     };
     let mut pages = Vec::new();
-    let side = d.span();
+    let [width, height] = d.geometry().bounds;
     for (index, p) in doc.info.pages.iter().enumerate() {
         if !d.all && index != page {
             continue;
         }
-        let (w, h) = (f64::from(p.width) - side, f64::from(p.height) - side);
+        let (w, h) = (f64::from(p.width) - width, f64::from(p.height) - height);
         if w < 0. || h < 0. {
             app.notify_error(format!("印章大于第 {} 页，请减小尺寸", index + 1));
             return false;
         }
         let x = w * f64::from(d.anchor.x);
         let y = h * (1. - f64::from(d.anchor.y));
-        pages.push((index, [x, y, x + side, y + side]));
+        pages.push((index, [x, y, x + width, y + height]));
     }
     let before = doc.added().iter().filter(|a| a.page == page).count();
     let bytes = if d.tone == Tone::default() {
@@ -771,25 +788,27 @@ impl Draft {
         if let Some(old) = ctx.data_mut(|m| m.get_temp::<Blend>(cache)).filter(|v| v.key == key) {
             return Some(old.tex);
         }
-        let side = self.side() as f32;
-        let n = ((side * bg.width() as f32 / wh.x).ceil() as usize).clamp(64, 768);
+        let size = self.dimensions();
+        let density = (size.max_elem() * bg.width() as f32 / wh.x).clamp(64., 768.) / size.max_elem();
+        let grid = (size * density).round().max(Vec2::splat(1.));
+        let (nx, ny) = (grid.x as usize, grid.y as usize);
         let turn = egui::emath::Rot2::from_angle(self.angle.to_radians() as f32);
-        let mut pixels = Vec::with_capacity(n * n);
-        for y in 0..n {
-            for x in 0..n {
-                let src = source[((2 * x + 1) * source.width() / (2 * n), (2 * y + 1) * source.height() / (2 * n))];
+        let mut pixels = Vec::with_capacity(nx * ny);
+        for y in 0..ny {
+            for x in 0..nx {
+                let src = source[((2 * x + 1) * source.width() / (2 * nx), (2 * y + 1) * source.height() / (2 * ny))];
                 if src == Color32::WHITE || src.a() == 0 {
                     pixels.push(Color32::TRANSPARENT);
                     continue;
                 }
-                let pt = (center + turn * ((vec2(x as f32 + 0.5, y as f32 + 0.5) / n as f32 - Vec2::splat(0.5)) * side)) / wh;
+                let pt = (center + turn * ((vec2(x as f32 + 0.5, y as f32 + 0.5) / grid - Vec2::splat(0.5)) * size)) / wh;
                 let dst =
                     bg[(((pt.x * bg.width() as f32) as usize).min(bg.width() - 1), ((pt.y * bg.height() as f32) as usize).min(bg.height() - 1))];
                 let fade = |v: u8| 119 + ((u16::from(v) * 136 + 127) / 255) as u8;
                 pixels.push(ink(src, if faded { Color32::from_rgb(fade(dst.r()), fade(dst.g()), fade(dst.b())) } else { dst }));
             }
         }
-        let tex = ctx.load_texture("stamp-multiply", egui::ColorImage::new([n, n], pixels), egui::TextureOptions::LINEAR);
+        let tex = ctx.load_texture("stamp-multiply", egui::ColorImage::new([nx, ny], pixels), egui::TextureOptions::LINEAR);
         ctx.data_mut(|m| m.insert_temp(cache, Blend { key, tex: tex.clone() }));
         Some(tex)
     }

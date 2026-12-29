@@ -1,6 +1,18 @@
 # PDF不求人 · PDFNoHelp 更新日志
 
-## 0.23.11｜AI 局部修图与一键复制给 AI
+## 0.23.12 · 异形印章等比缩放与 MCP 图标
+
+- **印章保持原比例**　椭圆章、长方章和其他异形章在预览、旋转和导出时都保留原图比例。
+- **按长边调整尺寸**　输入长边长度即可查看实际宽高，切换常规章和人名章预设也不会拉伸图片。
+- **MCP 图标**　顶栏 MCP 按钮新增对话框图标，方便找到复制给 AI 的入口。
+
+### English
+
+- **Original stamp proportions**　Oval, rectangular and irregular stamps keep their proportions in previews, during rotation and in exported PDFs.
+- **Stamp sizing**　Set the longer edge to see both dimensions. Switching between the standard and name stamp presets also preserves the aspect ratio.
+- **MCP icon**　A new chat icon makes the Copy to AI button easier to spot in the top bar.
+
+## 0.23.11 · AI 局部修图与一键复制给 AI
 
 - **AI 图像工具**　Windows 和 Mac 均可在左侧面板创建选区，直接在 PDF 上框选局部，输入修图要求，调节边缘融合，选择新建图层或保留候选图。使用前请配置自己的服务商和密钥。
 - **一键复制给 AI**　点击顶栏 MCP，把当前文档的连接指令粘贴到已配置本机 MCP 的 AI 对话中。翻页、切换选区和保存后仍可继续。

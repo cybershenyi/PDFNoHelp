@@ -483,10 +483,9 @@ pub(super) fn draw(doc: &mut Document, c: &Content, view: [f64; 6], taken: &Dict
                     _ => 0.0,
                 };
                 if angle.is_finite() && angle != 0.0 {
-                    let (sin, cos) = (-angle).to_radians().sin_cos();
-                    let span = sin.abs() + cos.abs();
-                    let (u,v) = (cos/span,sin/span);
-                    matrix = pdfcraft_content::Matrix([u,v,-v,u,(1.-u+v)*0.5,(1.-u-v)*0.5]).then(&matrix);
+                    let dims = [b"Width".as_slice(), b"Height".as_slice()].map(|key| s.dict.int(key).unwrap_or(1).max(1) as usize);
+                    let seal = super::SealGeometry::new(dims, 1., angle);
+                    matrix = pdfcraft_content::Matrix(seal.matrix).then(&matrix);
                 }
             }
             // Uncropped images are already bounded. A separate clip would stay behind
