@@ -57,6 +57,12 @@ impl Document {
             return true;
         }
         let Some(object) = image.object else { return true };
+        // The clear centre of a stamp is part of its editable footprint.
+        if let Some(editor) = self.editor.as_ref()
+            && editor.cos.get(object).as_dict().is_some_and(|d| d.get(b"PDFSoloSource").is_some())
+        {
+            return true;
+        }
         let Some(grid) = self.opacity(object) else { return true };
         let Some((x, y)) = unit_point(image.matrix, point) else { return true };
         if !(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y) {

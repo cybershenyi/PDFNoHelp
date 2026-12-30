@@ -18,6 +18,16 @@ pub use labels::{BATCH_LABELS, EDIT_LABELS};
 pub(crate) use run::{EditCtx, check_permission, comments_without_permission, keep_comments, run_edit};
 pub(crate) use scale::check_measures_rescale;
 
+/// Source before tone adjustments, shared across placements.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SealSettings {
+    pub source: Arc<Vec<u8>>,
+    pub tone: [f32; 4],
+    pub name_stamp: bool,
+    pub angle: f64,
+    pub blend: crate::ImageBlend,
+}
+
 /// Edits that can be applied to a document. Page indices are 0-based.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Edit {
@@ -649,8 +659,9 @@ pub enum Edit {
         pages: Vec<(usize, [f64; 4])>,
         name: String,
         bytes: Arc<Vec<u8>>,
-        multiply: bool,
-        angle: f64,
+        settings: SealSettings,
+        // Page-local item and its stream identity. Never fall back to inserting on stale selection.
+        replace: Option<(usize, u32)>,
         fixed: bool,
     },
     /// Move, resize, retype or reformat an added item (`index` among the page's added items).

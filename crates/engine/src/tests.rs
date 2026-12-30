@@ -18594,3 +18594,38 @@ fn selection_edit_is_atomic_and_undoable_across_nine_paragraphs() {
     s.undo(id).unwrap();
     assert_eq!(s.get(id).unwrap().text_blocks(0), before);
 }
+
+#[test]
+fn seal_reedit_preserves_source_and_isolates_shared_placements() {
+    use crate::{ImageBlend, SealSettings, SignatureImage};
+    let (mut session, id) = session_with(2);
+    let original = SignatureImage::from_rgba(2, 1, vec![255; 8]).unwrap();
+    let adjusted = SignatureImage::from_rgba(2, 1, vec![120; 8]).unwrap();
+    let rect = [20., 40., 80., 70.];
+    let settings = SealSettings {
+        source: original.bytes().clone(),
+        tone: [-1., 0., 0., 50.],
+        name_stamp: true,
+        angle: 0.,
+        blend: ImageBlend::Multiply,
+    };
+    let place = |pages, replace, settings| Edit::PlaceSeal {
+        pages, name: "test.png".into(), bytes: adjusted.bytes().clone(), settings, replace, fixed: false,
+    };
+    session.apply(id, place(vec![(0, rect), (1, rect)], None, settings.clone())).unwrap();
+    let doc = session.get(id).unwrap();
+    let stream = doc.added()[0].obj.num;
+    assert_eq!(doc.seal_settings(0, 0).unwrap(), settings);
+    let edited = SealSettings { angle: 12., blend: ImageBlend::Screen, ..settings.clone() };
+    session.apply(id, place(vec![(0, rect)], Some((0, stream)), edited.clone())).unwrap();
+    let doc = session.get(id).unwrap();
+    assert_eq!(doc.added().len(), 2);
+    assert_eq!(doc.added()[0].obj.num, stream);
+    assert_eq!(doc.seal_settings(0, 0).unwrap(), edited);
+    assert_eq!(doc.seal_settings(1, 0).unwrap(), settings);
+    session.undo(id).unwrap();
+    assert_eq!(session.get(id).unwrap().seal_settings(0, 0).unwrap(), settings);
+    session.redo(id).unwrap();
+    assert_eq!(session.get(id).unwrap().seal_settings(0, 0).unwrap(), edited);
+    assert!(session.apply(id, place(vec![(1, rect)], Some((0, stream)), settings)).is_err());
+}

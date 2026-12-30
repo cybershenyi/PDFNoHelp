@@ -1,5 +1,17 @@
 # PDF不求人 · PDFNoHelp 更新日志
 
+## 0.23.13 · 印章二次编辑与图片混合模式
+
+- **继续编辑印章**　选中新盖的印章就能调整大小、角度、颜色和不透明度，保存后重新打开也能接着改。
+- **原位修改**　点击印章的透明中心也能选中它，替换或调整时只更新这一枚，同一张图在其他位置的副本保持不变。
+- **图片混合模式**　选中 PDF 里的独立图片即可切换正常、正片叠底、滤色等 16 种模式，让白底图片下的正文透出来。
+
+### English
+
+- **Re-edit stamps**　Select a newly placed stamp to adjust its size, angle, color and opacity, even after saving and reopening the PDF.
+- **Edit in place**　Click a stamp’s transparent center to select it. Replacing or adjusting that stamp leaves other copies of the same image unchanged.
+- **Image blending**　Choose from 16 blend modes for individual images in a PDF, including Normal, Multiply and Screen. Use Multiply to reveal text beneath a white background.
+
 ## 0.23.12 · 异形印章等比缩放与 MCP 图标
 
 - **印章保持原比例**　椭圆章、长方章和其他异形章在预览、旋转和导出时都保留原图比例。

@@ -83,7 +83,7 @@ pub use links::{
 };
 pub use live_scripts::{MAX_TIMER_RUNS, ScriptRun};
 pub use mark_picture::{MAX_MARK_PICTURE_SIDE, MarkPicture, mark_picture};
-pub use pdfcraft_edit::strip_subset_tag;
+pub use pdfcraft_edit::{ImageBlend, strip_subset_tag};
 pub use rich_copy::RichCopy;
 pub use signature_image::{ImageSignaturePreview, SignatureImage};
 pub use signature_scan::{PhotoRect, ScanError, SignaturePhoto, Turn};
@@ -170,7 +170,7 @@ pub use comments::{SummarySort, comment_kind, comment_summary, comment_type_name
 use document::page_runs;
 pub use document::{Document, EditNotice, TextNotice, display_bytes_for, render_password_for};
 use document::{carry_verdict_marks, display_bytes, info_fields, recovered_render_password, same_pages, shown_under_redactions, undrawn_notices};
-pub use edit::{BATCH_LABELS, EDIT_LABELS, Edit};
+pub use edit::{BATCH_LABELS, EDIT_LABELS, Edit, SealSettings};
 pub use error::{CopyOf, EditError, SourceProblem};
 pub use fill_sign::{displayed_offset, text_box_at, typed_signature_graphic, typed_signature_shape};
 pub use history::Label;

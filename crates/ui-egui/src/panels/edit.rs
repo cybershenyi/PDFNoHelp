@@ -40,6 +40,7 @@ pub(super) fn edit_panel(app: &mut PdfCraftApp, ui: &mut egui::Ui, g: &'static T
         if app.active.is_some() && super::seal::panel(app,ui) {
             return;
         }
+        crate::properties_panel::image_blend_panel(app, ui);
         // The object selection owns its own formatting and alignment controls.
         let count =
             app.active_ids().filter(|_| app.quick_tool == crate::QuickTool::EditText).map_or(0, |(i, _)| app.views[i].session.objects.count());

@@ -31,6 +31,7 @@ pub enum ImageEdit {
     Ungroup,
     /// Draw it at this opacity, 0 (transparent) to 1 (opaque).
     Opacity(f64),
+    Blend(crate::ImageBlend),
 }
 
 /// Forms ▸ Merge data files into spreadsheet: the field values of each file (FDF, XFDF or a

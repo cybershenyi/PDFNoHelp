@@ -539,6 +539,7 @@ fn run_edit_page_image(doc: &mut pdfcraft_cos::Document, page: usize, index: usi
         ImageEdit::Arrange(order) => pdfcraft_edit::ImageChange::Arrange(*order),
         ImageEdit::RemoveCrop => pdfcraft_edit::ImageChange::RemoveCrop,
         ImageEdit::Ungroup => pdfcraft_edit::ImageChange::Ungroup,
+        ImageEdit::Blend(mode) => pdfcraft_edit::ImageChange::Blend(*mode),
         ImageEdit::Opacity(alpha) => pdfcraft_edit::ImageChange::Opacity(*alpha),
     };
     let page_model = pdfcraft_model::pages(doc)
@@ -564,6 +565,12 @@ fn run_edit_page_image(doc: &mut pdfcraft_cos::Document, page: usize, index: usi
     if let Some((added_idx, added_item)) = matched_added
         && let AddedContent::Image(ai) = added_item.content.clone()
     {
+        if let ImageEdit::Blend(mode) = change {
+            let mut item = ai;
+            item.blend = *mode;
+            pdfcraft_edit::update_content(doc, page, *added_idx, &AddedContent::Image(item))?;
+            return Ok(());
+        }
         // Page visibility alone is not a crop: dragging an added image over the page edge
         // must not discard its editable added-item identity on the next resize.
         let has_active_crop = ai.crop.iter().any(|v| v.abs() > 1e-6)
@@ -656,6 +663,7 @@ fn run_edit_page_image(doc: &mut pdfcraft_cos::Document, page: usize, index: usi
             | ImageEdit::Arrange(_)
             | ImageEdit::Delete
             | ImageEdit::Ungroup
+            | ImageEdit::Blend(_)
             | ImageEdit::Opacity(_) => {
                 pdfcraft_edit::change_image(doc, page, index, &c)?;
             }
@@ -1188,11 +1196,17 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
         Edit::AddText { page, text } => {
             pdfcraft_edit::add_content(doc, *page, &AddedContent::Text(text.clone()))?;
         }
-        Edit::PlaceSeal { pages, name, bytes, multiply, angle, fixed } => {
+        Edit::PlaceSeal { pages, name, bytes, settings, replace, fixed } => {
+            use pdfcraft_cos::{Dict, Object, Stream};
             let (image, _) = embed_image(doc, name, bytes)?;
+            let angle = &settings.angle;
             if let pdfcraft_cos::Object::Stream(mut data) = (*doc.get(image)).clone() {
-                if *multiply {
-                    data.dict.set(b"PDFSoloMultiply".to_vec(), pdfcraft_cos::Object::Bool(true));
+                if !*fixed {
+                    let mut meta = Dict::new();
+                    meta.set(b"NameStamp".to_vec(), Object::Bool(settings.name_stamp));
+                    meta.set(b"Tone".to_vec(), Object::Array(settings.tone.iter().map(|&v| Object::Real(v as f64)).collect()));
+                    let source = doc.add(Object::Stream(Stream::flate(meta, &settings.source)));
+                    data.dict.set(b"PDFSoloSource".to_vec(), Object::Ref(source));
                 }
                 if angle.is_finite() && *angle != 0.0 {
                     data.dict.set(b"PDFSoloAngle".to_vec(), pdfcraft_cos::Object::Real(*angle));
@@ -1200,8 +1214,18 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
                 doc.set(image, pdfcraft_cos::Object::Stream(data));
             }
             for (page, rect) in pages {
-                let item = AddedContent::Image(pdfcraft_edit::AddedImage::new(*rect, image));
-                pdfcraft_edit::added::place_seal(doc, *page, &item, *fixed)?;
+                let mut stamp = pdfcraft_edit::AddedImage::new(*rect, image);
+                stamp.blend = settings.blend;
+                if let Some((index, stream)) = replace {
+                    let items = pdfcraft_edit::list_added(doc);
+                    let target = items.iter().filter(|a| a.page == *page).nth(*index);
+                    if *fixed || pages.len() != 1 || !target.is_some_and(|a| a.obj.num == *stream) {
+                        return Err(EditError::Edit(pdfcraft_edit::EditError::Invalid("stamp selection changed".into())));
+                    }
+                    pdfcraft_edit::update_content(doc, *page, *index, &AddedContent::Image(stamp))?;
+                } else {
+                    pdfcraft_edit::added::place_seal(doc, *page, &AddedContent::Image(stamp), *fixed)?;
+                }
             }
         }
         Edit::AddImage { page, rect, name, bytes } => {

@@ -111,6 +111,8 @@ fn window_body(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
             }
             return;
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::panels::seal::follow_selection(app, ui.ctx());
         side_panels::dock(app, ui);
         #[cfg(not(target_arch = "wasm32"))]
         if files.is_some() && ui.ctx().data_mut(|m| m.remove_temp::<craft::ui::runtime::drag::OsFiles>(crate::panels::seal::drop_id())).is_none() {

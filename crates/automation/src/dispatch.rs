@@ -430,6 +430,7 @@ impl Automation {
                 let doc = self.doc(&a)?;
                 let info = &doc.info.pages[page];
                 let r = |x: f32| (x as f64 * 100.0).round() / 100.0;
+                let blends = doc.page_image_blends(page);
                 let opacities = doc.page_image_opacities(page);
                 let list: Vec<Value> = doc
                     .page_images(page)
@@ -442,7 +443,7 @@ impl Automation {
                             let (u, v) = (info.user_to_view(rect[0] as f32, rect[1] as f32), info.user_to_view(rect[2] as f32, rect[3] as f32));
                             [r(u[0].min(v[0])), r(u[1].min(v[1])), r(u[0].max(v[0])), r(u[1].max(v[1]))]
                         });
-                        json!({ "visible_rect": visible, "has_editor_crop": im.has_editor_crop(), "image": i + 1, "rect": [r(u[0].min(v[0])), r(u[1].min(v[1])), r(u[0].max(v[0])), r(u[1].max(v[1]))], "pixels": [im.width, im.height], "name": im.name, "kind": if im.is_form { "form" } else { "image" }, "opacity": opacity })
+                        json!({ "visible_rect": visible, "has_editor_crop": im.has_editor_crop(), "image": i + 1, "rect": [r(u[0].min(v[0])), r(u[1].min(v[1])), r(u[0].max(v[0])), r(u[1].max(v[1]))], "pixels": [im.width, im.height], "name": im.name, "kind": if im.is_form { "form" } else { "image" }, "opacity": opacity, "blend": blends.get(i).filter(|_| !im.is_form).map(|m| m.name()) })
                     })
                     .collect();
                 json!({ "page": page + 1, "count": list.len(), "images": list })
@@ -518,6 +519,10 @@ impl Automation {
                         "send_backward" => ImageEdit::Arrange(pdfcraft_engine::ArrangeOrder::SendBackward),
                         "remove_crop" => ImageEdit::RemoveCrop,
                         "ungroup" => ImageEdit::Ungroup,
+                        "blend" => ImageEdit::Blend(
+                            a.get("blend").and_then(Value::as_str).and_then(|s| pdfcraft_engine::ImageBlend::from_name(s.as_bytes()))
+                                .ok_or_else(|| ToolError::InvalidArgs("blend requires a PDF blend mode such as Multiply".into()))?,
+                        ),
                         "opacity" => ImageEdit::Opacity(
                             a.get("opacity")
                                 .and_then(Value::as_f64)

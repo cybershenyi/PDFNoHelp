@@ -75,9 +75,19 @@ fn parse(doc: &Document, d: &Dict) -> Option<Content> {
         }
         b"Image" => {
             let crop = nums(doc, d.get(b"Crop"));
+            let image = d.get(b"Image")?.as_ref()?;
+            // Older seals stored the mode on the shared bitmap.
+            let blend = d.name(b"Blend").and_then(crate::ImageBlend::from_name).unwrap_or_else(|| {
+                if matches!(&*doc.get(image), Object::Stream(s) if matches!(s.dict.get(b"PDFSoloMultiply"), Some(Object::Bool(true)))) {
+                    crate::ImageBlend::Multiply
+                } else {
+                    crate::ImageBlend::Normal
+                }
+            });
             Some(Content::Image(AddedImage {
                 rect,
-                image: d.get(b"Image")?.as_ref()?,
+                image,
+                blend,
                 rotation: (d.int(b"Rotate").unwrap_or(0).rem_euclid(360) / 90) as u8,
                 flip_h: matches!(d.get(b"FlipH"), Some(Object::Bool(true))),
                 flip_v: matches!(d.get(b"FlipV"), Some(Object::Bool(true))),

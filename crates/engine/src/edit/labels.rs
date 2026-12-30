@@ -343,6 +343,7 @@ impl Edit {
                 ImageEdit::RemoveCrop => "Remove crop",
                 ImageEdit::Ungroup => "Ungroup artwork",
                 ImageEdit::Opacity(_) => "Set opacity",
+                ImageEdit::Blend(_) => "Set image blend mode",
             }),
             Edit::AddHeaderFooter { replace: false, .. } => Label::of("Add header & footer"),
             Edit::AddHeaderFooter { .. } | Edit::UpdateHeaderFooter { .. } => Label::of("Update header & footer"),

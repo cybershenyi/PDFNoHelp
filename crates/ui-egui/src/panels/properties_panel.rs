@@ -54,17 +54,26 @@ pub(crate) struct Context<'a> {
 struct PageRead {
     images: Vec<PageImage>,
     opacities: Vec<f64>,
+    blends: Vec<pdfcraft_engine::ImageBlend>,
 }
 
 fn page_read(ui: &egui::Ui, cx: &Context<'_>, page: usize) -> std::sync::Arc<PageRead> {
-    let id = cx.key.with(("page-read", page));
-    let generation = cx.revisions.of(page);
+    read_images(ui, cx.doc, cx.key, cx.revisions, page)
+}
+
+fn read_images(ui: &egui::Ui, doc: &Document, key: egui::Id, revisions: &PageRevisions, page: usize) -> std::sync::Arc<PageRead> {
+    let id = key.with(("page-read", page));
+    let generation = revisions.of(page);
     if let Some((seen, read)) = ui.data(|d| d.get_temp::<((u64, u64), std::sync::Arc<PageRead>)>(id))
         && seen == generation
     {
         return read;
     }
-    let read = std::sync::Arc::new(PageRead { images: cx.doc.page_images(page), opacities: cx.doc.page_image_opacities(page) });
+    let read = std::sync::Arc::new(PageRead {
+        images: doc.page_images(page),
+        opacities: doc.page_image_opacities(page),
+        blends: doc.page_image_blends(page),
+    });
     ui.data_mut(|d| d.insert_temp(id, (generation, read.clone())));
     read
 }
@@ -131,6 +140,11 @@ fn image_section(ui: &mut egui::Ui, cx: &Context<'_>, sel: &ImageSelection, img:
     let Some(frame) = displayed_frame(cx.doc, sel.page, shown_frame(img)) else { return false };
     if let Some(edit) = frame_rows(ui, cx, sel, img, frame, editable) {
         out.edit = Some(edit);
+    }
+    if !img.is_form && let Some(&mode) = page_read(ui, cx, sel.page).blends.get(sel.index)
+        && let Some(mode) = blend_row(ui, mode, editable)
+    {
+        out.edit = Some(Edit::EditPageImage { page: sel.page, index: sel.index, change: ImageEdit::Blend(mode) });
     }
     match page_read(ui, cx, sel.page).opacities.get(sel.index).copied() {
         Some(opacity) => {
@@ -401,4 +415,66 @@ mod tests {
         let [across, down] = axis_lengths(&info, [200.0, 0.0, 0.0, 100.0, 0.0, 0.0]).unwrap();
         assert!((across - 200.0).abs() < 1e-6 && (down - 100.0).abs() < 1e-6, "{across} x {down}");
     }
+}
+
+pub(crate) fn blend_row(ui: &mut egui::Ui, current: pdfcraft_engine::ImageBlend, editable: bool) -> Option<pdfcraft_engine::ImageBlend> {
+    use pdfcraft_engine::ImageBlend::*;
+    let zh = crate::i18n::current().code().starts_with("zh");
+    let label = |mode: pdfcraft_engine::ImageBlend| if !zh { mode.name() } else {
+        match mode {
+            Normal => "正常", Multiply => "正片叠底", Screen => "滤色", Overlay => "叠加",
+            Darken => "变暗", Lighten => "变亮", ColorDodge => "颜色减淡", ColorBurn => "颜色加深",
+            HardLight => "强光", SoftLight => "柔光", Difference => "差值", Exclusion => "排除",
+            Hue => "色相", Saturation => "饱和度", Color => "颜色", Luminosity => "明度",
+        }
+    };
+    let mut selected = current;
+    ui.add_enabled_ui(editable, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(if zh { "混合模式" } else { "Blend mode" });
+            egui::ComboBox::from_id_salt("image-blend").width(ui.available_width()).selected_text(label(current)).show_ui(ui, |ui| {
+                for mode in pdfcraft_engine::ImageBlend::ALL {
+                    ui.selectable_value(&mut selected, mode, label(mode));
+                }
+            });
+        });
+    });
+    (selected != current).then_some(selected)
+}
+
+pub(crate) fn image_blend_panel(app: &mut crate::PdfCraftApp, ui: &mut egui::Ui) {
+    use pdfcraft_engine::{AddedContent, ObjectKind};
+    let Some((i, id)) = app.active_ids() else { return };
+    let Some(doc) = app.session.get(id) else { return };
+    let view = &app.views[i];
+    let session = &view.session;
+    let (page, index, kind) = if let Some((page, targets)) = session.objects.selection() {
+        let [target] = targets.as_slice() else { return };
+        (page, target.index, target.kind)
+    } else if let Some(sel) = &session.image_selection {
+        (sel.page, sel.index, ObjectKind::Image)
+    } else if let Some((page, index)) = session.content.selected {
+        (page, index, ObjectKind::Added)
+    } else {
+        return;
+    };
+    let edit = match kind {
+        ObjectKind::Image => {
+            let read = read_images(ui, doc, view.page_input_id().with("properties-panel"), &view.revisions, page);
+            if read.images.get(index).is_none_or(|img| img.is_form) { return }
+            let Some(&mode) = read.blends.get(index) else { return };
+            let Some(mode) = blend_row(ui, mode, doc.allows_modification()) else { return };
+            Edit::EditPageImage { page, index, change: ImageEdit::Blend(mode) }
+        }
+        ObjectKind::Added => {
+            let Some(item) = doc.added().iter().filter(|a| a.page == page).nth(index) else { return };
+            let AddedContent::Image(img) = &item.content else { return };
+            let Some(mode) = blend_row(ui, img.blend, doc.allows_modification()) else { return };
+            let mut image = img.clone();
+            image.blend = mode;
+            Edit::UpdateContent { page, index, content: AddedContent::Image(image) }
+        }
+        _ => return,
+    };
+    app.apply_edit(ui.ctx(), edit);
 }

@@ -1296,6 +1296,7 @@ pub enum ImageChange {
     Ungroup,
     /// Draw it at this opacity, 0 (transparent) to 1 (opaque), see [`crate::image_opacities`].
     Opacity(f64),
+    Blend(crate::ImageBlend),
 }
 
 /// The user-space transform that maps box `from` onto box `to` (move and resize).
@@ -2523,6 +2524,7 @@ pub fn change_image(doc: &mut Document, page: usize, index: usize, change: &Imag
         ImageChange::Crop(keep) => {
             return crop_image_impl(doc, &p, &all, &img, *keep);
         }
+        ImageChange::Blend(mode) => return crate::image_opacity::set_image_blend(doc, page, &img, *mode),
         ImageChange::Opacity(alpha) => {
             return crate::image_opacity::set_image_opacity(doc, page, &img, *alpha);
         }

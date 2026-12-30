@@ -7,6 +7,8 @@ use std::sync::Arc;
 struct Draft {
     image: Option<(Arc<egui::ColorImage>, egui::TextureHandle, egui::TextureHandle)>,
     original: Option<SignatureImage>,
+    target: Option<(usize, u32)>,
+    blend: pdfcraft_engine::ImageBlend,
     tone: Tone,
     zoom: f32,
     pan: Vec2,
@@ -31,6 +33,8 @@ impl Default for Draft {
             preview_page: None,
             image: None,
             original: None,
+            target: None,
+            blend: pdfcraft_engine::ImageBlend::Multiply,
             tone: Tone::default(),
             zoom: 1.,
             pan: Vec2::ZERO,
@@ -117,13 +121,13 @@ fn load(app: &mut PdfCraftApp, ctx: &egui::Context, key: Id, mut d: Draft, bytes
     match decode_stamp(bytes).and_then(trim) {
         Ok(img) => {
             // Replace a preview in place. A committed stamp belongs to the PDF.
-            if !d.live || d.original.is_none() {
+            if (!d.live && d.target.is_none()) || d.original.is_none() {
                 d.preview_page = None;
                 d.tone = Tone::default();
                 d.angle = 0.;
                 d.size = if d.name_stamp { 2. } else { 4.2 };
             }
-            let position = d.preview_page.filter(|_| d.live).and_then(|page| {
+            let position = d.preview_page.filter(|_| d.live || d.target.is_some()).and_then(|page| {
                 let (_, id) = app.active_ids()?;
                 let p = app.session.get(id)?.info.pages.get(page)?;
                 let wh = vec2(p.width, p.height);
@@ -215,6 +219,7 @@ impl Draft {
             angle: self.angle,
             size: self.size,
             multiply: self.multiply,
+            blend: self.blend,
             fixed: self.fixed,
             anchor: egui::vec2(0.5, 0.5),
             live: true,
@@ -320,6 +325,98 @@ fn header(ui: &mut egui::Ui, key: Id) -> bool {
     }
     open
 }
+type Selection = (u64, Option<(usize, usize, bool)>);
+
+/// Follow the editor's own hit testing so a shared image, another page or an
+/// overlapping object cannot accidentally become the target of a stamp edit.
+pub(crate) fn follow_selection(app: &mut PdfCraftApp, ctx: &egui::Context) {
+    use pdfcraft_engine::ObjectKind;
+    let Some((i, id)) = app.active_ids() else { return };
+    let view = &app.views[i];
+    let Some(doc) = app.session.get(id) else { return };
+    let key = Id::unique(("solo-stamp", format!("{id:?}")));
+    let selection_key = key.with("selected-seal");
+    let session = &view.session;
+    let selected = if let Some((page, targets)) = session.objects.selection() {
+        match targets.as_slice() {
+            [t] if matches!(t.kind, ObjectKind::Image | ObjectKind::Added) => Some((page, t.index, t.kind == ObjectKind::Image)),
+            _ => None,
+        }
+    } else {
+        session.content.selected.map(|(p, i)| (p, i, false)).or_else(|| session.image_selection.as_ref().map(|s| (s.page, s.index, true)))
+    };
+    let state = (doc.edit_generation(), selected);
+    let click = ctx.input(|i| {
+        i.pointer.interact_pos().filter(|&p| i.pointer.primary_clicked() && !i.modifiers.any() && view.viewport_rect().contains(p))
+    });
+    let last = ctx.data(|m| m.get_temp::<Selection>(selection_key));
+    if click.is_none() && last == Some(state) { return }
+    let draft = ctx.data(|m| m.get_temp::<Draft>(key));
+    if draft.as_ref().is_some_and(|d| d.live) { return }
+    ctx.data_mut(|m| m.insert_temp(selection_key, state));
+    // The image tool deliberately clicks through transparent pixels. An editable
+    // stamp can also be picked by its empty centre, using the displayed page basis.
+    let hit = || {
+        let at = click?;
+        if !matches!(app.quick_tool, crate::QuickTool::EditText | crate::QuickTool::Select) || session.objects.count() > 1 {
+            return None;
+        }
+        let page = session.placed.iter().find(|p| p.rect.contains(at))?.page;
+        let (u, v) = view.page_xform(page)?.screen_to_norm(at);
+        let info = doc.info.pages.get(page)?;
+        let x = f64::from(u * info.width);
+        let y = f64::from((1. - v) * info.height);
+        doc.added().iter().filter(|a| a.page == page).enumerate().filter_map(|(index, item)| {
+            let [left, bottom, right, top] = item.content.rect();
+            (x >= left && x <= right && y >= bottom && y <= top).then_some((page, index, false))
+        }).last()
+    };
+    let previous = || {
+        let d = draft.as_ref()?;
+        let (index, stream) = d.target?;
+        let page = d.preview_page?;
+        let item = doc.added().iter().filter(|a| a.page == page).nth(index)?;
+        (click.is_none() && last.is_some_and(|s| s.0 != state.0) && item.obj.num == stream).then_some((page, index, false))
+    };
+    let load = || {
+        let (page, index, bitmap) = selected.or_else(hit).or_else(previous)?;
+        let index = if bitmap { doc.added_image_index(page, index)? } else { index };
+        let item = doc.added().iter().filter(|a| a.page == page).nth(index)?;
+        let pdfcraft_engine::AddedContent::Image(img) = &item.content else { return None };
+        let settings = doc.seal_settings(page, index)?;
+        let source = SignatureImage::from_bytes(&settings.source).ok()?;
+        let [exposure, saturation, hue, opacity] = settings.tone;
+        let [x, y, right, top] = img.rect;
+        let p = doc.info.pages.get(page)?;
+        let wh = vec2(p.width, p.height);
+        let bounds = pdfcraft_engine::SealGeometry::new(source.size(), 1., settings.angle).bounds;
+        let mut d = Draft {
+            original: Some(source), target: Some((index, item.obj.num)), preview_page: Some(page),
+            angle: settings.angle, tone: Tone { exposure, saturation, hue, opacity },
+            size: (right - x) / bounds[0] * 2.54 / 72., name_stamp: settings.name_stamp,
+            blend: settings.blend, multiply: settings.blend == pdfcraft_engine::ImageBlend::Multiply,
+            ..Draft::default()
+        };
+        d.place(wh, vec2(((right + x) * 0.5) as f32, wh.y - ((top + y) * 0.5) as f32));
+        d.refresh(ctx);
+        d.live = false;
+        Some(d)
+    };
+    if let Some(d) = load() {
+        ctx.data_mut(|m| {
+            m.insert_temp(key, d);
+            m.insert_temp(key.with("header"), true);
+        });
+        if app.mode != crate::Mode::Edit { app.switch_mode(ctx, crate::Mode::Edit, true); }
+        ctx.request_repaint();
+    } else if draft.is_some_and(|d| d.target.is_some()) {
+        ctx.data_mut(|m| {
+            m.remove::<Draft>(key);
+            if selected.is_some() { m.insert_temp(key.with("header"), false); }
+        });
+    }
+}
+
 pub(super) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> bool {
     let Some((i, id)) = app.active_ids() else { return false };
     let key = Id::unique(("solo-stamp", format!("{id:?}")));
@@ -382,7 +479,7 @@ pub(super) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> bool {
             5.,
             3.,
         ));
-        let replacing = d.live && d.original.is_some();
+        let replacing = (d.live || d.target.is_some()) && d.original.is_some();
         let prompt = if replacing {
             tr("替换印章", "Replace stamp")
         } else {
@@ -416,7 +513,7 @@ pub(super) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> bool {
         });
         // A committed stamp is now page content. Keep its settings available
         // for explicit copying, but never reactivate it by dragging the preview.
-        if d.original.is_some() && !d.live {
+        if d.original.is_some() && !d.live && d.target.is_none() {
             ui.small(if d.fixed {
                 tr("印章已固定。要重新定位，请先撤销盖章。", "Stamp merged. Undo the stamp to reposition it.")
             } else {
@@ -426,6 +523,14 @@ pub(super) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> bool {
                 d = Draft::default();
             }
             return;
+        }
+        if d.target.is_some() {
+            ui.horizontal_wrapped(|ui| {
+                ui.strong(tr("编辑已盖印章", "Edit stamp"));
+                if ui.button(tr("新增印章", "New stamp")).clicked() {
+                    d = Draft::default();
+                }
+            });
         }
         let prev = d.clone();
         ui.horizontal(|ui| {
@@ -486,12 +591,31 @@ pub(super) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> bool {
             }
         }
         ui.separator();
+        if d.target.is_some() {
+            if let Some(mode) = crate::properties_panel::blend_row(ui, d.blend, true) {
+                d.blend = mode;
+                d.multiply = mode == pdfcraft_engine::ImageBlend::Multiply;
+                d.live = true;
+            }
+            if let Some(current) = d.preview_page
+                && let Some(page) = app.session.get(id).and_then(|doc| doc.info.pages.get(current))
+                && (d.angle, d.size) != (prev.angle, prev.size)
+            {
+                let wh = vec2(page.width, page.height);
+                d.place(wh, prev.center(wh));
+            }
+            d.live |= d.blend != prev.blend;
+            ui.small(tr("松开即应用，可在页面上直接拖动印章。", "Release to apply. Drag the stamp on the page to move it."));
+            apply = d.live && !ui.input(|i| i.pointer.primary_down());
+            return;
+        }
         ui.label(egui::RichText::new(tr("叠放方式", "Layering")).strong());
         let w = (ui.available_width() - 6.) / 2.;
         ui.horizontal(|ui| {
             for (value, label) in [(false, tr("置于顶层", "On top")), (true, tr("正片叠底", "Multiply"))] {
                 if ui.add_sized([w, 28.], egui::Button::new(label).selected(d.multiply == value).corner_radius(7)).clicked() {
                     d.multiply = value;
+                    d.blend = if value { pdfcraft_engine::ImageBlend::Multiply } else { pdfcraft_engine::ImageBlend::Normal };
                 }
             }
         });
@@ -638,11 +762,12 @@ pub(super) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> bool {
     }
     if pick {
         let saved = d.clone();
-        let title = if d.live { tr("替换印章", "Replace stamp") } else { tr("导入印章图片", "Import stamp") };
+        let title = if d.live || d.target.is_some() { tr("替换印章", "Replace stamp") } else { tr("导入印章图片", "Import stamp") };
         app.pick_image(title, move |app, ctx, _, bytes| load(app, ctx, key, saved, &bytes));
     }
-    if apply {
-        apply_stamp(app, ui.ctx(), id, &mut d);
+    if apply && !apply_stamp(app, ui.ctx(), id, &mut d) && d.target.is_some() {
+        d = Draft::default();
+        ui.ctx().data_mut(|m| m.remove::<Selection>(key.with("selected-seal")));
     }
     ui.ctx().data_mut(|m| m.insert_temp(key, d));
     expanded
@@ -666,7 +791,7 @@ fn apply_stamp(app: &mut PdfCraftApp, ctx: &egui::Context, id: pdfcraft_engine::
     if !d.live {
         return true;
     }
-    if d.tone.opacity == 0. {
+    if d.tone.opacity == 0. && d.target.is_none() {
         *d = Draft::default();
         return true;
     }
@@ -695,6 +820,13 @@ fn apply_stamp(app: &mut PdfCraftApp, ctx: &egui::Context, id: pdfcraft_engine::
         pages.push((index, [x, y, x + width, y + height]));
     }
     let before = doc.added().iter().filter(|a| a.page == page).count();
+    let settings = pdfcraft_engine::SealSettings {
+        source: bytes.bytes().clone(),
+        tone: [d.tone.exposure, d.tone.saturation, d.tone.hue, d.tone.opacity],
+        name_stamp: d.name_stamp,
+        angle: d.angle,
+        blend: d.blend,
+    };
     let bytes = if d.tone == Tone::default() {
         bytes.bytes().clone()
     } else {
@@ -709,11 +841,12 @@ fn apply_stamp(app: &mut PdfCraftApp, ctx: &egui::Context, id: pdfcraft_engine::
             }
         }
     };
-    let edit = Edit::PlaceSeal { pages, name: "seal.png".into(), bytes: bytes.clone(), multiply: d.multiply, fixed: d.fixed, angle: d.angle };
+    let edit = Edit::PlaceSeal { pages, name: "seal.png".into(), bytes, settings, replace: d.target, fixed: d.fixed };
     if !app.apply_edit(ctx, edit) {
         return false;
     }
     d.live = false;
+    let before = d.target.map_or(before, |(index, _)| index);
     if !d.fixed && app.views[i].current() == page {
         app.views[i].session.content.selected = Some((page, before));
         app.views[i].session.content.select_added = Some((page, before));

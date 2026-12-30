@@ -461,10 +461,10 @@ pub(super) fn draw(doc: &mut Document, c: &Content, view: [f64; 6], taken: &Dict
                 return Err(EditError::Invalid("not an image".into()));
             }
             let r = norm(i.rect);
-            if matches!(&*doc.get(i.image), Object::Stream(s) if matches!(s.dict.get(b"PDFSoloMultiply"), Some(Object::Bool(true)))) {
-                let key = format!("SoloInk{}", i.image.num);
+            if i.blend != crate::ImageBlend::Normal {
+                let key = format!("SoloInk{}{}", i.image.num, i.blend.name());
                 let mut blend = Dict::new();
-                blend.set(b"BM".to_vec(), Object::name("Multiply"));
+                blend.set(b"BM".to_vec(), Object::name(i.blend.name()));
                 let mut states = Dict::new();
                 states.set(key.clone().into_bytes(), Object::Dict(blend));
                 res.set(b"ExtGState".to_vec(), Object::Dict(states));
@@ -535,6 +535,7 @@ pub(super) fn params(c: &Content) -> Dict {
         Content::Image(i) => {
             d.set(b"Kind".to_vec(), Object::name("Image"));
             d.set(b"Image".to_vec(), Object::Ref(i.image));
+            d.set(b"Blend".to_vec(), Object::name(i.blend.name()));
             d.set(b"Rect".to_vec(), arr(&norm(i.rect)));
             if i.rotation % 4 != 0 {
                 d.set(b"Rotate".to_vec(), Object::Int(i64::from(i.rotation % 4) * 90));

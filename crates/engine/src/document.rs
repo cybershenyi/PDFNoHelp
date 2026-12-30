@@ -363,6 +363,11 @@ impl Document {
         self.editor.as_ref().and_then(|e| pdfcraft_edit::image_opacities(&e.cos, page).ok()).unwrap_or_default()
     }
 
+    /// Effective blend modes in page image order.
+    pub fn page_image_blends(&self, page: usize) -> Vec<crate::ImageBlend> {
+        self.editor.as_ref().and_then(|e| pdfcraft_edit::image_blends(&e.cos, page).ok()).unwrap_or_default()
+    }
+
     /// Mixed editable objects on one page. Source inventories are zero-based and added items
     /// appear once. Rectangles are user-space points, independent of the viewer's zoom.
     pub fn editable_objects(&self, page: usize) -> Result<Vec<EditableObject>, String> {
@@ -1367,4 +1372,53 @@ fn blank_image() -> pdfcraft_cos::Stream {
     d.set(b"ImageMask".to_vec(), Object::Bool(true));
     // Under the default /Decode [0 1], a sample of 1 leaves the page as it is.
     pdfcraft_cos::Stream::flate(d, &[0xFF])
+}
+
+impl Document {
+    /// Match the drawing stream, not just a bitmap that several placements may share.
+    pub fn added_image_index(&self, page: usize, index: usize) -> Option<usize> {
+        let cos = &self.editor.as_ref()?.cos;
+        let img = self.page_images(page).into_iter().nth(index)?;
+        let model = pdfcraft_model::pages(cos).into_iter().nth(page)?;
+        let contents = model.dict.get(b"Contents")?;
+        let stream = match &*cos.resolve(contents) {
+            pdfcraft_cos::Object::Array(a) => a.get(img.stream)?.as_ref()?,
+            _ if img.stream == 0 => contents.as_ref()?,
+            _ => return None,
+        };
+        self.added().iter().filter(|a| a.page == page).position(|a| a.obj == stream)
+    }
+
+    pub fn seal_settings(&self, page: usize, index: usize) -> Option<crate::SealSettings> {
+        use pdfcraft_cos::Object;
+        let cos = &self.editor.as_ref()?.cos;
+        let item = self.added().iter().filter(|a| a.page == page).nth(index)?;
+        let crate::AddedContent::Image(img) = &item.content else { return None };
+        if img.rotation != 0 || img.flip_h || img.flip_v || img.crop != [0.; 4] { return None }
+        let bitmap = cos.get(img.image);
+        let Object::Stream(bitmap) = &*bitmap else { return None };
+        let dict = &bitmap.dict;
+        let angle = dict.get(b"PDFSoloAngle").and_then(Object::as_f64).unwrap_or(0.);
+        if !angle.is_finite() { return None }
+        let mut tone = [0., 0., 0., 100.];
+        let mut name_stamp = false;
+        let source = if let Some(r) = dict.get(b"PDFSoloSource") {
+            let stream = cos.resolve(r);
+            let Object::Stream(s) = &*stream else { return None };
+            name_stamp = matches!(s.dict.get(b"NameStamp"), Some(Object::Bool(true)));
+            let Object::Array(values) = s.dict.get(b"Tone")? else { return None };
+            for (i, (min, max)) in [(-2., 2.), (-100., 100.), (-180., 180.), (0., 100.)].into_iter().enumerate() {
+                let value = values.get(i)?.as_f64()?;
+                if !(min..=max).contains(&value) { return None }
+                tone[i] = value as f32;
+            }
+            s.decoded_within(32 << 20).ok()?
+        } else if dict.get(b"PDFSoloMultiply").is_some() || dict.get(b"PDFSoloAngle").is_some() {
+            // Legacy stamps kept only the adjusted pixels.
+            pdfcraft_create::image_file(cos, img.image).ok()?.1
+        } else {
+            return None;
+        };
+        Some(crate::SealSettings { source: Arc::new(source), tone, name_stamp, angle, blend: img.blend })
+    }
 }

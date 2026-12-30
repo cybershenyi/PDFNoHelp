@@ -365,3 +365,34 @@ fn opacity_past_the_depth_limit_is_refused_before_the_value_is_compared() {
     }
     assert_eq!(count(&doc, &["gs"]), [1], "the page is not changed");
 }
+
+#[test]
+fn blend_is_scoped_to_one_draw_of_a_shared_bitmap() {
+    use pdfcraft_edit::{ImageBlend::*, image_blends};
+    let mut doc = page("0.5 g 0 0 200 100 re f q 100 0 0 100 0 0 cm /Im0 Do Q q 100 0 0 100 100 0 cm /Im0 Do Q", "");
+    for mode in [Multiply, Normal, Screen] {
+        change_image(&mut doc, 0, 0, &ImageChange::Blend(mode)).unwrap();
+        assert_eq!(image_blends(&doc, 0).unwrap(), [mode, Normal]);
+    }
+    assert_eq!(count(&doc, &["gs"]), [1]);
+    let bytes = write_incremental(&doc, &SaveOptions::default()).unwrap();
+    let doc = Document::open(Arc::new(bytes)).unwrap();
+    assert_eq!(image_blends(&doc, 0).unwrap(), [Screen, Normal]);
+    assert!((100..160).contains(&grey(&doc, 50, 50)));
+    assert!(grey(&doc, 150, 50) < 20);
+}
+
+#[test]
+fn blend_respects_inherited_modes_and_opacity() {
+    use pdfcraft_edit::{ImageBlend::*, image_blends};
+    let mut doc = page(&format!("/Ink gs /Half gs {BOTH}"), "/Ink << /BM [/Unknown /Multiply] >>");
+    assert_eq!(image_blends(&doc, 0).unwrap(), [Multiply, Multiply]);
+    change_image(&mut doc, 0, 0, &ImageChange::Blend(Normal)).unwrap();
+    assert_eq!(image_blends(&doc, 0).unwrap(), [Normal, Multiply]);
+    assert_eq!(image_opacities(&doc, 0).unwrap(), [0.5, 0.5]);
+    opacity(&mut doc, 0, 0.75);
+    change_image(&mut doc, 0, 0, &ImageChange::Blend(Overlay)).unwrap();
+    assert_eq!(image_blends(&doc, 0).unwrap(), [Overlay, Multiply]);
+    assert_eq!(image_opacities(&doc, 0).unwrap(), [0.75, 0.5]);
+    assert!(change_image(&mut doc, 0, 1, &ImageChange::Blend(Screen)).is_err());
+}

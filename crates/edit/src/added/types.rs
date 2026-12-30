@@ -242,6 +242,7 @@ pub struct AddedImage {
     pub rect: [f64; 4],
     /// The image XObject.
     pub image: ObjRef,
+    pub blend: crate::ImageBlend,
     /// Quarter turns counter-clockwise (0–3).
     pub rotation: u8,
     pub flip_h: bool,
@@ -253,7 +254,7 @@ pub struct AddedImage {
 
 impl AddedImage {
     pub fn new(rect: [f64; 4], image: ObjRef) -> Self {
-        AddedImage { rect, image, rotation: 0, flip_h: false, flip_v: false, crop: [0.0; 4] }
+        AddedImage { rect, image, blend: crate::ImageBlend::Normal, rotation: 0, flip_h: false, flip_v: false, crop: [0.0; 4] }
     }
 
     /// The least of the image's width and of its height that a crop keeps.

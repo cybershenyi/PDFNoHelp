@@ -40,6 +40,105 @@ pub(crate) fn set_image_opacity(doc: &mut Document, page: usize, img: &PageImage
     if !(alpha.is_finite() && (0.0..=1.0).contains(&alpha)) {
         return Err(EditError::Invalid("the opacity must be a number from 0 to 1".into()));
     }
+    set_state(doc, page, img, Setting::Opacity(alpha))
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ImageBlend {
+    #[default]
+    Normal,
+    Multiply,
+    Screen,
+    Overlay,
+    Darken,
+    Lighten,
+    ColorDodge,
+    ColorBurn,
+    HardLight,
+    SoftLight,
+    Difference,
+    Exclusion,
+    Hue,
+    Saturation,
+    Color,
+    Luminosity,
+}
+
+impl ImageBlend {
+    pub const ALL: [Self; 16] = [
+        Self::Normal,
+        Self::Multiply,
+        Self::Screen,
+        Self::Overlay,
+        Self::Darken,
+        Self::Lighten,
+        Self::ColorDodge,
+        Self::ColorBurn,
+        Self::HardLight,
+        Self::SoftLight,
+        Self::Difference,
+        Self::Exclusion,
+        Self::Hue,
+        Self::Saturation,
+        Self::Color,
+        Self::Luminosity,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Normal => "Normal",
+            Self::Multiply => "Multiply",
+            Self::Screen => "Screen",
+            Self::Overlay => "Overlay",
+            Self::Darken => "Darken",
+            Self::Lighten => "Lighten",
+            Self::ColorDodge => "ColorDodge",
+            Self::ColorBurn => "ColorBurn",
+            Self::HardLight => "HardLight",
+            Self::SoftLight => "SoftLight",
+            Self::Difference => "Difference",
+            Self::Exclusion => "Exclusion",
+            Self::Hue => "Hue",
+            Self::Saturation => "Saturation",
+            Self::Color => "Color",
+            Self::Luminosity => "Luminosity",
+        }
+    }
+
+    pub fn from_name(name: &[u8]) -> Option<Self> {
+        Self::ALL.into_iter().find(|v| v.name().as_bytes() == name)
+    }
+}
+
+fn blend_value(doc: &Document, v: &Object) -> ImageBlend {
+    let value = doc.resolve(v);
+    let read = |o: &Object| doc.resolve(o).as_name().and_then(ImageBlend::from_name);
+    match &*value {
+        Object::Array(a) => a.iter().find_map(read),
+        other => read(other),
+    }
+    .unwrap_or_default()
+}
+
+/// Blend mode at each image invocation, including inherited graphics state.
+pub fn image_blends(doc: &Document, page: usize) -> Result<Vec<ImageBlend>, EditError> {
+    let p = crate::images::page_of(doc, page)?;
+    let ops = joined(&content_streams(doc, &p.dict)?).parse().ops;
+    let states = ext_g_states(doc, &p.dict);
+    let at = state_at(doc, &states, &ops, None, ImageBlend::Normal, |d| d.get(b"BM").map(|v| blend_value(doc, v)))?;
+    Ok(page_images(doc, page)?.iter().map(|i| at.get(&i.op).copied().unwrap_or_default()).collect())
+}
+
+enum Setting {
+    Opacity(f64),
+    Blend(ImageBlend),
+}
+
+pub(crate) fn set_image_blend(doc: &mut Document, page: usize, img: &PageImage, mode: ImageBlend) -> Result<(), EditError> {
+    set_state(doc, page, img, Setting::Blend(mode))
+}
+
+fn set_state(doc: &mut Document, page: usize, img: &PageImage, setting: Setting) -> Result<(), EditError> {
     let p = crate::images::page_of(doc, page)?;
     let all = content_streams(doc, &p.dict)?;
     crate::text::drawn_before_damage(&all, img.stream)?;
@@ -51,27 +150,52 @@ pub(crate) fn set_image_opacity(doc: &mut Document, page: usize, img: &PageImage
     }
     let mut res = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
     let mut states = ext_g_states(doc, &p.dict);
-    let drawn = ops.get(img.op).and_then(|op| op.name(0)).and_then(|n| sub_dict(doc, &res, b"XObject").get(n).map(|x| doc.resolve(x)));
-    let mut budget = MAX_FORMS_READ;
-    if drawn.is_some_and(|x| sets_own_opacity(doc, &x, &res, &mut budget)) {
-        return Err(EditError::Invalid("the artwork sets its own opacity, which would replace the one set around it".into()));
-    }
-    let ours = own_state(doc, &states, &ops, img.op, hidden);
-    let without = alpha_at(doc, &states, &ops, ours)?.get(&img.op).copied().unwrap_or(1.0);
-    let now = alpha_at(doc, &states, &ops, None)?.get(&img.op).copied().unwrap_or(1.0);
-    if (alpha - now).abs() < SAME {
-        return Err(EditError::Invalid(format!("the image is already at {}% opacity", (alpha * 100.0).round())));
-    }
-    let gs = if (alpha - 1.0).abs() < SAME && (without - 1.0).abs() < SAME {
-        None
-    } else {
-        let name = state_name(doc, &states, alpha)?;
-        let mut s = Dict::new();
-        s.set(b"Type".to_vec(), Object::name("ExtGState"));
-        s.set(b"CA".to_vec(), Object::Real(alpha));
-        s.set(b"ca".to_vec(), Object::Real(alpha));
-        states.set(name.clone().into_bytes(), Object::Dict(s));
-        Some(Op::new("gs", vec![Object::name(&name)]))
+    let (ours, gs) = match setting {
+        Setting::Blend(mode) => {
+            if img.is_form {
+                return Err(EditError::Invalid("select a raster image rather than grouped artwork".into()));
+            }
+            let base = format!("PCBlend{}", mode.name());
+            let name = (0..=MAX_NAME_TRIES)
+                .map(|k| format!("{base}_{k}"))
+                .find(|name| {
+                    states.get(name.as_bytes()).is_none_or(|state| {
+                        doc.resolve(state).as_dict().is_some_and(|d| blend_only(d) && d.name(b"BM") == Some(mode.name().as_bytes()))
+                    })
+                })
+                .ok_or_else(|| EditError::Invalid("no available blend state name".into()))?;
+            let mut state = Dict::new();
+            state.set(b"Type".to_vec(), Object::name("ExtGState"));
+            state.set(b"BM".to_vec(), Object::name(mode.name()));
+            let ours = own_state(doc, &states, &ops, img.op, hidden, true);
+            states.set(name.clone().into_bytes(), Object::Dict(state));
+            (ours, Some(Op::new("gs", vec![Object::name(&name)])))
+        }
+        Setting::Opacity(alpha) => {
+            let drawn = ops.get(img.op).and_then(|op| op.name(0)).and_then(|n| sub_dict(doc, &res, b"XObject").get(n).map(|x| doc.resolve(x)));
+            let mut budget = MAX_FORMS_READ;
+            if drawn.is_some_and(|x| sets_own_opacity(doc, &x, &res, &mut budget)) {
+                return Err(EditError::Invalid("the artwork sets its own opacity, which would replace the one set around it".into()));
+            }
+            let ours = own_state(doc, &states, &ops, img.op, hidden, false);
+            let without = alpha_at(doc, &states, &ops, ours)?.get(&img.op).copied().unwrap_or(1.0);
+            let now = alpha_at(doc, &states, &ops, None)?.get(&img.op).copied().unwrap_or(1.0);
+            if (alpha - now).abs() < SAME {
+                return Err(EditError::Invalid(format!("the image is already at {}% opacity", (alpha * 100.0).round())));
+            }
+            let gs = if (alpha - 1.0).abs() < SAME && (without - 1.0).abs() < SAME {
+                None
+            } else {
+                let name = state_name(doc, &states, alpha)?;
+                let mut s = Dict::new();
+                s.set(b"Type".to_vec(), Object::name("ExtGState"));
+                s.set(b"CA".to_vec(), Object::Real(alpha));
+                s.set(b"ca".to_vec(), Object::Real(alpha));
+                states.set(name.clone().into_bytes(), Object::Dict(s));
+                Some(Op::new("gs", vec![Object::name(&name)]))
+            };
+            (ours, gs)
+        }
     };
     let target = img.op;
     if ours.is_none() && gs.is_some() && depth_at(&ops, target) >= MAX_DEPTH {
@@ -164,7 +288,7 @@ fn state_name(doc: &Document, states: &Dict, alpha: f64) -> Result<String, EditE
 /// The `gs` this module wrote for the `Do` at `target`: the operator right after the `q` of a
 /// scope that holds the `Do`, paints nothing else, sets no other state over it and closes before
 /// `hidden`, the first operator drawn after content that wasn't read.
-fn own_state(doc: &Document, states: &Dict, ops: &[Op], target: usize, hidden: usize) -> Option<usize> {
+fn own_state(doc: &Document, states: &Dict, ops: &[Op], target: usize, hidden: usize, blend: bool) -> Option<usize> {
     let mut depth = 0usize;
     let mut i = target;
     let mut found = None;
@@ -177,7 +301,7 @@ fn own_state(doc: &Document, states: &Dict, ops: &[Op], target: usize, hidden: u
             depth = depth.checked_add(1)?;
         } else if op.is("q") {
             if depth == 0 {
-                if is_ours(doc, states, ops.get(i.checked_add(1)?)?) && closes_alone(ops, i, target, hidden) {
+                if is_ours(doc, states, ops.get(i.checked_add(1)?)?, blend) && closes_alone(ops, i, target, hidden) {
                     found = Some(i.checked_add(1)?);
                 }
             } else {
@@ -192,9 +316,19 @@ fn own_state(doc: &Document, states: &Dict, ops: &[Op], target: usize, hidden: u
 
 /// A `gs` of a state with our name that sets nothing but the opacity, so replacing or removing
 /// it changes nothing else.
-fn is_ours(doc: &Document, states: &Dict, op: &Op) -> bool {
+fn is_ours(doc: &Document, states: &Dict, op: &Op, blend: bool) -> bool {
     let Some(name) = op.operands.first().and_then(|o| o.as_name()) else { return false };
-    op.is("gs") && name.starts_with(PREFIX.as_bytes()) && states.get(name).is_some_and(|s| doc.resolve(s).as_dict().is_some_and(opacity_only))
+    let Some(state) = states.get(name).map(|s| doc.resolve(s)) else { return false };
+    op.is("gs")
+        && if blend {
+            name.starts_with(b"PCBlend") && state.as_dict().is_some_and(blend_only)
+        } else {
+            name.starts_with(PREFIX.as_bytes()) && state.as_dict().is_some_and(opacity_only)
+        }
+}
+
+fn blend_only(d: &Dict) -> bool {
+    d.contains(b"BM") && d.iter().all(|(k, _)| matches!(&k[..], b"Type" | b"BM"))
 }
 
 /// Whether a graphics state sets no key but `Type`, `CA` and `ca`.
@@ -242,18 +376,31 @@ fn paints(op: &Op) -> bool {
 /// The fill opacity in effect at each `Do`, by operator index, ignoring the `gs` at `skip`.
 /// Saves nested past [`MAX_DEPTH`] are refused rather than dropped, as `page_images` refuses them.
 fn alpha_at(doc: &Document, states: &Dict, ops: &[Op], skip: Option<usize>) -> Result<std::collections::BTreeMap<usize, f64>, EditError> {
+    state_at(doc, states, ops, skip, 1.0, |d| {
+        d.get(b"ca").map(|v| doc.resolve(v)).and_then(|v| v.as_f64()).filter(|v| v.is_finite()).map(|v| v.clamp(0., 1.))
+    })
+}
+
+fn state_at<T: Copy>(
+    doc: &Document,
+    states: &Dict,
+    ops: &[Op],
+    skip: Option<usize>,
+    initial: T,
+    read: impl Fn(&Dict) -> Option<T>,
+) -> Result<std::collections::BTreeMap<usize, T>, EditError> {
     let mut out = std::collections::BTreeMap::new();
-    let mut stack: Vec<f64> = Vec::new();
-    let mut ca = 1.0;
+    let mut stack: Vec<T> = Vec::new();
+    let mut current = initial;
     for (i, op) in ops.iter().enumerate() {
         match op.op.as_slice() {
             b"q" => {
                 if stack.len() >= MAX_DEPTH {
                     return Err(EditError::Invalid("the image graphics state is too deeply nested".into()));
                 }
-                stack.push(ca);
+                stack.push(current);
             }
-            b"Q" => ca = stack.pop().unwrap_or(ca),
+            b"Q" => current = stack.pop().unwrap_or(current),
             b"gs" if Some(i) != skip => {
                 let value = op
                     .operands
@@ -261,13 +408,13 @@ fn alpha_at(doc: &Document, states: &Dict, ops: &[Op], skip: Option<usize>) -> R
                     .and_then(|n| n.as_name())
                     .and_then(|n| states.get(n))
                     .map(|s| doc.resolve(s))
-                    .and_then(|s| s.as_dict().and_then(|d| d.get(b"ca").map(|v| doc.resolve(v)).and_then(|v| v.as_f64())));
-                if let Some(v) = value.filter(|v| v.is_finite()) {
-                    ca = v.clamp(0.0, 1.0);
+                    .and_then(|s| s.as_dict().and_then(&read));
+                if let Some(v) = value {
+                    current = v;
                 }
             }
             b"Do" => {
-                out.insert(i, ca);
+                out.insert(i, current);
             }
             _ => {}
         }
