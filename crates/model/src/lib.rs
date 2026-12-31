@@ -132,6 +132,16 @@ pub fn pages(doc: &Document) -> Vec<Page> {
     PageTree::new(doc).collect()
 }
 
+/// Leaf overrides needed to make a print reader see the same page as the renderer.
+/// Leave missing boxes implicit, and never change a shared parent or indirect box.
+pub fn crop_box_repairs(doc: &Document) -> impl Iterator<Item = (ObjRef, [f64; 4])> + '_ {
+    PageTree::new(doc).filter_map(move |page| {
+        page.dict.get(b"CropBox")?;
+        let media = page.media(doc);
+        page.clipped(doc, b"CropBox", media).is_none().then_some((page.obj, media))
+    })
+}
+
 /// Leaf page `index` (0-based), walking the page tree only as far as it.
 pub fn page_at(doc: &Document, index: usize) -> Option<Page> {
     PageTree::new(doc).nth(index)

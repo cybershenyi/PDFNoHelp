@@ -188,3 +188,35 @@ pub struct OptimizeReport {
     /// Remove Hidden Information categories discarded, with counts.
     pub discarded: Vec<(Hidden, usize)>,
 }
+
+/// Materialize only the renderer's fallback for unusable CropBoxes on the output copy.
+/// Acrobat's print path can reject the original zero-area box even if preview succeeds.
+#[derive(Default)]
+pub(crate) struct CropRepairs(Vec<(pdfcraft_cos::ObjRef, [f64; 4])>);
+
+impl CropRepairs {
+    pub fn scan(doc: &pdfcraft_cos::Document) -> Self {
+        Self(pdfcraft_model::crop_box_repairs(doc).collect())
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn apply(self, doc: &mut pdfcraft_cos::Document) -> Result<(), EditError> {
+        use pdfcraft_cos::Object;
+        for (page, media) in self.0 {
+            let rect = Object::Array(media.into_iter().map(Object::Real).collect());
+            doc.update_dict(page, |d| d.set(b"CropBox".to_vec(), rect)).map_err(|e| EditError::Write(e.to_string()))?;
+        }
+        Ok(())
+    }
+
+    pub fn prepare(self, doc: &pdfcraft_cos::Document) -> Result<std::borrow::Cow<'_, pdfcraft_cos::Document>, EditError> {
+        let mut copy = writable(doc)?;
+        if !self.is_empty() {
+            self.apply(copy.to_mut())?;
+        }
+        Ok(copy)
+    }
+}

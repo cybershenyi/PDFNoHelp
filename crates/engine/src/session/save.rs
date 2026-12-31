@@ -4,6 +4,8 @@ use super::{
     xfa_sync_datasets,
 };
 
+use crate::doc_state::CropRepairs;
+
 impl Session {
     /// The bytes to write for Save: an incremental update of the file as opened/last saved,
     /// with `/ModDate` stamped. Call `mark_saved` after writing them successfully.
@@ -16,7 +18,8 @@ impl Session {
         let doc = self.get(id).ok_or(EditError::NoDocument)?;
         let Some(editor) = doc.editor.as_ref() else { return Ok(doc.bytes.clone()) };
         let on_saved = Arc::ptr_eq(editor.cos.bytes(), &editor.saved);
-        if !editor.cos.is_modified() && on_saved && (!editor.cos.reconstructed() || doc.is_signed()) {
+        let repairs = if doc.is_signed() { CropRepairs::default() } else { CropRepairs::scan(&editor.cos) };
+        if repairs.is_empty() && !editor.cos.is_modified() && on_saved && (!editor.cos.reconstructed() || doc.is_signed()) {
             return Ok(editor.saved.clone());
         }
         // What the user removed again before saving (a cleared redaction mark) stays out of the file.
@@ -25,7 +28,7 @@ impl Session {
         // file so that revision stays in the chain. A full rewrite (redaction, new encryption,
         // a reconstructed file) still writes the current graph on its own.
         let rewrite = editor.cos.full_save_required() || editor.cos.encryption_changed() || editor.cos.revisions().is_empty();
-        let cos = writable(&editor.cos)?;
+        let cos = repairs.prepare(&editor.cos)?;
         guard(|| {
             if on_saved || rewrite {
                 write_incremental(&cos, &opts)
@@ -48,7 +51,7 @@ impl Session {
         }
         let editor = doc.editor.as_ref().ok_or_else(|| EditError::ReadOnly(doc.read_only_reason.clone().unwrap_or_default()))?;
         let opts = SaveOptions { mod_date: self.now().map(pdfcraft_cos::pdf_date), ..SaveOptions::default() };
-        let cos = writable(&editor.cos)?;
+        let cos = CropRepairs::scan(&editor.cos).prepare(&editor.cos)?;
         guard(|| write_full(&cos, &opts)).map_err(EditError::Write)?.map(Arc::new).map_err(|e| EditError::Write(e.to_string()))
     }
 
@@ -719,6 +722,7 @@ impl Session {
         let fail = |e: String| EditError::Write(e);
         let source = Cos::open_with_password(editor.saved.clone(), editor.saved_keys.reopen.as_deref()).map_err(|e| fail(e.to_string()))?;
         let mut copy = writable(&editor.cos)?.into_owned();
+        CropRepairs::scan(&copy).apply(&mut copy)?;
         if retain_security && copy.encryption_changed() {
             return Err(fail("原文件加密设置已改变，请先确认权限。".into()));
         }
@@ -785,6 +789,7 @@ impl Session {
         }
         let editor = doc.editor.as_ref().ok_or(EditError::NoDocument)?;
         let mut copy = writable(&editor.cos)?.into_owned();
+        CropRepairs::scan(&copy).apply(&mut copy)?;
         if copy.encryption_changed() {
             return Err(EditError::Write("请先保存加密设置更改。".into()));
         }

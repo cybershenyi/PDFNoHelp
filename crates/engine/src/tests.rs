@@ -18629,3 +18629,55 @@ fn seal_reedit_preserves_source_and_isolates_shared_placements() {
     assert_eq!(session.get(id).unwrap().seal_settings(0, 0).unwrap(), edited);
     assert!(session.apply(id, place(vec![(1, rect)], Some((0, stream)), settings)).is_err());
 }
+
+#[test]
+fn crop_box_output_repairs_empty_a4_and_preserves_intentional_crops() {
+    use pdfcraft_cos::{Document as Cos, Object, SaveOptions, write_full};
+    let media = [0., 0., 595.3, 841.9];
+    let inset = [12., 24., 580., 810.];
+    let rect = |v: [f64; 4]| Object::Array(v.into_iter().map(Object::Real).collect());
+    for first in [Some([0.; 4]), None, Some(inset), Some([700., 0., 800., 100.])] {
+        let mut pdf = Cos::open(Arc::new(fixture(14))).unwrap();
+        for (i, page) in pdfcraft_model::pages(&pdf).iter().enumerate() {
+            pdf.update_dict(page.obj, |d| {
+                d.set(b"MediaBox".to_vec(), rect(media));
+                if let Some(crop) = if i == 0 { first } else { Some(inset) } {
+                    d.set(b"CropBox".to_vec(), rect(crop));
+                }
+            }).unwrap();
+        }
+        let input = Arc::new(write_full(&pdf, &SaveOptions::default()).unwrap());
+        let mut s = Session::new();
+        let id = s.open("A4.pdf", None, input.clone(), None).unwrap();
+        let quick = s.export_copy(id, ExportMetadata::Original, true).unwrap();
+        let full = s.save_full_bytes(id).unwrap();
+        let saved = s.save_bytes(id).unwrap();
+        if first.is_none() || first == Some(inset) {
+            assert_eq!(saved, input);
+        }
+        let clean = s.export_copy(id, ExportMetadata::Clear, true).unwrap();
+        let (optimized, _) = s.optimize_job(id, &optimize::Settings::default(), &[]).unwrap().run(|_| true).unwrap();
+        let mut renderer = pdfcraft_render::PageRenderer::new(quick.clone(), s.get(id).unwrap().config.clone());
+        for page in 0..14 {
+            let image = renderer.render(pdfcraft_render::RenderRequest { page, scale: 0.25, ..Default::default() });
+            assert!(image.error.is_none() && !image.rgba.is_empty(), "page {}: {:?}", page + 1, image.error);
+        }
+        let extracted = s.extract(id, &(0..14).collect::<Vec<_>>()).unwrap();
+        for bytes in [quick, full, saved, clean, optimized, extracted] {
+            let out = Cos::open(bytes).unwrap();
+            let pages = pdfcraft_model::pages(&out);
+            assert_eq!(pages.len(), 14);
+            for (i, page) in pages.iter().enumerate() {
+                if i == 0 && first.is_none() {
+                    assert!(page.dict.get(b"CropBox").is_none());
+                    continue;
+                }
+                // Inspect actual serialized values: Page::crop masks an invalid box.
+                let expected = if i == 0 && first != Some(inset) { media } else { inset };
+                let raw = out.resolve(page.dict.get(b"CropBox").unwrap());
+                let coords: Vec<_> = raw.as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+                assert_eq!(coords, expected, "page {}", i + 1);
+            }
+        }
+    }
+}

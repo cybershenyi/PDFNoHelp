@@ -184,6 +184,7 @@ impl OptimizeJob {
         let all: Vec<pdfcraft_cos::ObjRef> = cos.object_numbers().into_iter().map(|n| pdfcraft_cos::ObjRef::new(n, cos.generation(n))).collect();
         let merged = pdfcraft_organize::dedupe_resources(&mut cos, &all, false);
         step(OptimizeStage::Writing)?;
+        crate::doc_state::CropRepairs::scan(&cos).apply(&mut cos)?;
         let bytes = Arc::new(write_full(&cos, &opts).map_err(|e| EditError::Write(e.to_string()))?);
         // A damaged page tree can be rewritten so that it reads with a page fewer.
         // A copy that reads with another page count means the page tree is damaged. One that
