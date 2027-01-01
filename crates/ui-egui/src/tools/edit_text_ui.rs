@@ -130,7 +130,10 @@ impl DraftRuns {
         let pending = self.pending.filter(|(pos, _)| *pos == at).map(|(_, i)| i);
         let source = if !cut.is_empty() {
             right.or(left)
-        } else if before[at..].starts_with(|c: char| c.is_ascii_digit()) && insert.starts_with(|c: char| c.is_ascii_digit()) {
+        } else if before[..at].ends_with('\n')
+            || (before[at..].starts_with(|c: char| c.is_ascii_digit()) && insert.starts_with(|c: char| c.is_ascii_digit()))
+        {
+            // A newline can belong to the previous row, and a currency symbol to a different font.
             pending.or(right).or(left)
         } else {
             pending.or(left).or(right)
@@ -501,15 +504,21 @@ impl LineEditor {
         }
     }
 
+    // Use the operation's exact source map both for direct commit and for the
+    // separate typing step made before a subsequent format change.
+    fn typed_sources(&self) -> Vec<(Range<usize>, usize)> {
+        if self.text != self.original && self.text == self.history.current.text {
+            self.history.current.runs.spans.clone()
+        } else {
+            Vec::new()
+        }
+    }
+
     /// The formatting the panel changed.
     pub fn style(&self) -> pdfcraft_engine::BlockStyle {
         let (l, o) = (&self.look, &self.look0);
         let mut style = pdfcraft_engine::BlockStyle {
-            sources: if self.text != self.original && self.text == self.history.current.text {
-                self.history.current.runs.spans.clone()
-            } else {
-                Vec::new()
-            },
+            sources: self.typed_sources(),
             resource: self.font_resource.clone(),
             family: (l.family != o.family || self.family_chosen || l.bold != o.bold || l.italic != o.italic).then_some((l.family, l.bold, l.italic)),
             size: (self.size_chosen || l.size != o.size).then_some(l.size),
@@ -603,7 +612,7 @@ impl LineEditor {
         if self.text == block.editor_text {
             std::borrow::Cow::Borrowed(block.spans.as_slice())
         } else {
-            std::borrow::Cow::Owned(block.edited_spans(&self.text))
+            std::borrow::Cow::Owned(self.draft_spans(block, &self.text))
         }
     }
 
@@ -661,7 +670,7 @@ impl LineEditor {
         // A blank row at the start counts too; a line break at the end leaves none.
         let reflows = self.text.trim().is_empty() || self.text.trim_end().lines().any(|line| line.trim().is_empty());
         (self.text != self.original && !reflows && self.font_resource.is_none())
-            .then(|| pdfcraft_engine::BlockStyle { aligns: self.typed_aligns(), ..Default::default() })
+            .then(|| pdfcraft_engine::BlockStyle { sources: self.typed_sources(), aligns: self.typed_aligns(), ..Default::default() })
     }
 
     fn typed_aligns(&self) -> Vec<Option<pdfcraft_engine::TextAlign>> {
@@ -1483,7 +1492,7 @@ impl TextEditorHost for ParagraphHost<'_> {
         let bytes = byte_of(&before, range.start)..byte_of(&before, range.end);
         let mut runs = DraftRuns::default();
         if let Some((block, _)) = &self.ed.source
-            && block.spans.len() > 1
+            && !block.spans.is_empty()
         {
             if self.ed.history.current.text == before {
                 runs = self.ed.history.current.runs.clone();
@@ -1873,6 +1882,35 @@ mod tests {
         assert_eq!(runs.spans, [(0..2, 39), (2..4, 40)]);
         runs.replace("¥38", 2..4, "测试");
         assert_eq!(runs.spans, [(0..2, 39), (2..8, 40)]);
+    }
+
+    #[test]
+    fn paste_uses_the_selected_run_and_preserves_both_neighbours() {
+        let mut runs = DraftRuns { spans: vec![(0..1, 0), (1..3, 1), (3..4, 2)], pending: None };
+        runs.replace("1111", 1..3, "中文1");
+        assert_eq!(runs.spans, [(0..1, 0), (1..8, 1), (8..9, 2)]);
+        runs.replace("1中文11", 0..9, "Line 1\nLine 2");
+        assert_eq!(runs.spans, [(0..13, 0)]);
+    }
+
+    #[test]
+    fn paste_at_line_start_takes_the_new_rows_style() {
+        let mut runs = DraftRuns { spans: vec![(0..2, 3), (2..3, 4)], pending: None };
+        runs.replace("A\nB", 2..2, "中文");
+        assert_eq!(runs.spans, [(0..2, 3), (2..9, 4)]);
+    }
+
+    #[test]
+    fn pasted_sources_survive_a_following_format_step() {
+        let (_, mut ed) = preview_app();
+        ed.text = "111".into();
+        let mut pasted = ed.typed();
+        pasted.runs.spans = vec![(0..1, 0), (1..3, 1)];
+        ed.history.record(EditKind::Pasted, pasted);
+        let style = ed.style();
+        assert_eq!(style.sources, [(0..1, 0), (1..3, 1)]);
+        assert_eq!(style.family, None);
+        assert_eq!(ed.typing_style().unwrap().sources, style.sources);
     }
 
     fn preview_app() -> (crate::PdfCraftApp, LineEditor) {

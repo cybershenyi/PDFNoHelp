@@ -442,6 +442,40 @@ pub(crate) fn blend_row(ui: &mut egui::Ui, current: pdfcraft_engine::ImageBlend,
     (selected != current).then_some(selected)
 }
 
+#[cfg(any(target_os = "macos", windows))]
+fn sharpen_image(doc: &Document, page: usize, index: usize, added: bool, amount: f32) -> Result<Edit, String> {
+    let added_index = if added { Some(index) } else { doc.added_image_index(page, index) };
+    if let Some(item) = added_index
+        && doc.seal_settings(page, item).is_some()
+    {
+        return Err(if crate::i18n::current().code().starts_with("zh") {
+            "请在盖章面板调整锐化，以保留印章的可编辑参数。"
+        } else {
+            "Use the stamp panel to sharpen this stamp and keep its settings editable."
+        }.into());
+    }
+    let (_, file) = match added_index {
+        Some(item) => doc.added_image_file(page, item)?,
+        None => doc.page_image_file(page, index)?,
+    };
+    // Keep the full pixel dimensions. Stamp import would trim and rescale a photograph.
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(file)).with_guessed_format().map_err(|e| e.to_string())?;
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(128 << 20);
+    reader.limits(limits);
+    let mut pixels = reader.decode().map_err(|e| e.to_string())?.into_rgba8();
+    let width = pixels.width() as usize;
+    super::seal::sharpen(pixels.as_mut(), width, amount);
+    let mut output = std::io::Cursor::new(Vec::new());
+    pixels.write_to(&mut output, image::ImageFormat::Png).map_err(|e| e.to_string())?;
+    let bytes = std::sync::Arc::new(output.into_inner());
+    let name = "sharpened.png".to_owned();
+    Ok(match added_index {
+        Some(index) => Edit::ReplaceImage { page, index, name, bytes },
+        None => Edit::EditPageImage { page, index, change: ImageEdit::Replace { name, bytes } },
+    })
+}
+
 pub(crate) fn image_blend_panel(app: &mut crate::PdfCraftApp, ui: &mut egui::Ui) {
     use pdfcraft_engine::{AddedContent, ObjectKind};
     let Some((i, id)) = app.active_ids() else { return };
@@ -458,23 +492,53 @@ pub(crate) fn image_blend_panel(app: &mut crate::PdfCraftApp, ui: &mut egui::Ui)
     } else {
         return;
     };
-    let edit = match kind {
+    let current = match kind {
         ObjectKind::Image => {
             let read = read_images(ui, doc, view.page_input_id().with("properties-panel"), &view.revisions, page);
             if read.images.get(index).is_none_or(|img| img.is_form) { return }
             let Some(&mode) = read.blends.get(index) else { return };
-            let Some(mode) = blend_row(ui, mode, doc.allows_modification()) else { return };
-            Edit::EditPageImage { page, index, change: ImageEdit::Blend(mode) }
+            mode
         }
         ObjectKind::Added => {
             let Some(item) = doc.added().iter().filter(|a| a.page == page).nth(index) else { return };
             let AddedContent::Image(img) = &item.content else { return };
-            let Some(mode) = blend_row(ui, img.blend, doc.allows_modification()) else { return };
-            let mut image = img.clone();
-            image.blend = mode;
-            Edit::UpdateContent { page, index, content: AddedContent::Image(image) }
+            img.blend
         }
         _ => return,
+    };
+    let mode = blend_row(ui, current, doc.allows_modification());
+    #[cfg(any(target_os = "macos", windows))]
+    {
+        let zh = crate::i18n::current().code().starts_with("zh");
+        let added = kind == ObjectKind::Added;
+        let key = view.page_input_id().with(("sharpen", page, index, added, doc.edit_generation()));
+        let mut amount = ui.ctx().data(|m| m.get_temp::<f32>(key)).unwrap_or(0.);
+        let mut apply = false;
+        ui.add_enabled_ui(doc.allows_modification() && doc.allows_copying(), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(if zh { "锐化" } else { "Sharpen" });
+                ui.add(egui::Slider::new(&mut amount, 0.0..=100.0).step_by(1.).suffix("%"));
+                apply = ui.add_enabled(amount > 0., egui::Button::new(if zh { "应用锐化" } else { "Apply sharpening" })).clicked();
+            });
+        });
+        ui.ctx().data_mut(|m| m.insert_temp(key, amount));
+        if apply {
+            match sharpen_image(doc, page, index, added, amount) {
+                Ok(edit) => { app.apply_edit(ui.ctx(), edit); }
+                Err(err) => app.notify_error(err),
+            }
+            return;
+        }
+    }
+    let Some(mode) = mode else { return };
+    let edit = if kind == ObjectKind::Added {
+        let Some(item) = doc.added().iter().filter(|a| a.page == page).nth(index) else { return };
+        let AddedContent::Image(img) = &item.content else { return };
+        let mut image = img.clone();
+        image.blend = mode;
+        Edit::UpdateContent { page, index, content: AddedContent::Image(image) }
+    } else {
+        Edit::EditPageImage { page, index, change: ImageEdit::Blend(mode) }
     };
     app.apply_edit(ui.ctx(), edit);
 }

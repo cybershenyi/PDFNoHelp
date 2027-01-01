@@ -105,6 +105,8 @@ for bin in pdfcraft pdfcraft-cli; do
   else
     lipo -create -output "$WORK/bin/$bin" "${inputs[@]}"
   fi
+  # Strip only staged binaries before signing. Keep the Cargo outputs intact.
+  xcrun strip -S -x "$WORK/bin/$bin"
   lipo -info "$WORK/bin/$bin"
   have_archs="$(lipo -archs "$WORK/bin/$bin" | tr ' ' '\n' | awk 'NF' | sort | paste -sd ' ' -)"
   if [[ "$have_archs" != "$want_archs" ]]; then

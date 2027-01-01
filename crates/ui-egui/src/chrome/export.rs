@@ -74,6 +74,8 @@ impl Config {
 }
 #[derive(Clone)]
 struct Flight {
+    file: PathBuf,
+    bytes: Option<u64>,
     start: f64,
     tex: Option<egui::TextureHandle>,
 }
@@ -295,6 +297,8 @@ pub(super) fn show(app: &mut PdfCraftApp, ctx: &egui::Context, open: bool, quick
                         #[cfg(not(target_os = "macos"))]
                         let shown = false;
                         state.flight = (!shown).then(|| Flight {
+                            file: file.clone(),
+                            bytes: file.metadata().ok().map(|m| m.len()),
                             start: ctx.input(|i| i.time),
                             tex: image.map(|img| ctx.load_texture("quick-copy", img, Default::default())),
                         });
@@ -339,6 +343,36 @@ pub(super) fn show(app: &mut PdfCraftApp, ctx: &egui::Context, open: bool, quick
                 );
             } else {
                 paint.text(center, egui::Align2::CENTER_CENTER, "PDF", egui::FontId::proportional(14.), egui::Color32::RED);
+            }
+            if k >= 1. {
+                egui::Area::new(slot().with("reveal"))
+                    .order(egui::Order::Foreground)
+                    .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-18., 289.))
+                    .show(ctx, |ui| {
+                        egui::Frame::popup(ui.style()).show(ui, |ui| {
+                            ui.vertical_centered(|ui| {
+                                ui.set_width(150.);
+                                if let Some(bytes) = f.bytes {
+                                    let label = if bytes >= 1_000_000 {
+                                        format!("{:.2} MB", bytes as f64 / 1e6)
+                                    } else if bytes >= 1000 {
+                                        format!("{:.1} KB", bytes as f64 / 1e3)
+                                    } else {
+                                        format!("{bytes} B")
+                                    };
+                                    ui.label(label);
+                                }
+                                let caption = if cfg!(target_os = "macos") {
+                                    tr("在访达中显示", "Show in Finder")
+                                } else {
+                                    tr("打开文件位置", "Show in folder")
+                                };
+                                if ui.button(caption).clicked() {
+                                    crate::menus::tab_context::reveal_on_jobs(app, f.file.clone());
+                                }
+                            });
+                        });
+                    });
             }
             if k < 1. {
                 ctx.request_repaint();

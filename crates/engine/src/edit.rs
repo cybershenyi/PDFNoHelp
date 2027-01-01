@@ -23,6 +23,7 @@ pub(crate) use scale::check_measures_rescale;
 pub struct SealSettings {
     pub source: Arc<Vec<u8>>,
     pub tone: [f32; 4],
+    pub sharpen: f32,
     pub name_stamp: bool,
     pub angle: f64,
     pub blend: crate::ImageBlend,

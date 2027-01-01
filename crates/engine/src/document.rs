@@ -1401,11 +1401,16 @@ impl Document {
         let angle = dict.get(b"PDFSoloAngle").and_then(Object::as_f64).unwrap_or(0.);
         if !angle.is_finite() { return None }
         let mut tone = [0., 0., 0., 100.];
+        let mut sharpen = 0.;
         let mut name_stamp = false;
         let source = if let Some(r) = dict.get(b"PDFSoloSource") {
             let stream = cos.resolve(r);
             let Object::Stream(s) = &*stream else { return None };
             name_stamp = matches!(s.dict.get(b"NameStamp"), Some(Object::Bool(true)));
+            if let Some(value) = s.dict.get(b"Sharpen") {
+                sharpen = value.as_f64()? as f32;
+                if !(0.0..=100.0).contains(&sharpen) { return None }
+            }
             let Object::Array(values) = s.dict.get(b"Tone")? else { return None };
             for (i, (min, max)) in [(-2., 2.), (-100., 100.), (-180., 180.), (0., 100.)].into_iter().enumerate() {
                 let value = values.get(i)?.as_f64()?;
@@ -1419,6 +1424,6 @@ impl Document {
         } else {
             return None;
         };
-        Some(crate::SealSettings { source: Arc::new(source), tone, name_stamp, angle, blend: img.blend })
+        Some(crate::SealSettings { source: Arc::new(source), tone, sharpen, name_stamp, angle, blend: img.blend })
     }
 }

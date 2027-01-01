@@ -18605,6 +18605,7 @@ fn seal_reedit_preserves_source_and_isolates_shared_placements() {
     let settings = SealSettings {
         source: original.bytes().clone(),
         tone: [-1., 0., 0., 50.],
+        sharpen: 35.,
         name_stamp: true,
         angle: 0.,
         blend: ImageBlend::Multiply,

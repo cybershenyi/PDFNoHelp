@@ -12,6 +12,7 @@ static PDFReceiptPanel *receipt;
 @interface PDFReceipt : NSView <NSDraggingSource>
 @property(weak) NSWindow *owner;
 @property NSURL *file;
+@property(copy) NSString *sizeLabel;
 @property NSImage *preview;
 @property NSTimer *timer;
 @property BOOL dark, zh, pressed, dragging;
@@ -69,7 +70,18 @@ static PDFReceiptPanel *receipt;
     [self.preview drawInRect:page fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1 respectFlipped:YES hints:nil];
     [[NSColor colorWithWhite:.5 alpha:.3] setStroke]; NSFrameRect(page);
     label(self.file.lastPathComponent,NSMakeRect(10,211,180,21),13,ink);
-    label(self.zh ? @"按住拖出 PDF" : @"Drag PDF to share",NSMakeRect(5,234,190,20),13,blue);
+    NSString *hint = self.zh ? @"按住拖出 PDF" : @"Drag to share";
+    if (self.sizeLabel) hint = [NSString stringWithFormat:@"%@  ·  %@",self.sizeLabel,hint];
+    label(hint,NSMakeRect(5,233,190,20),12,blue);
+}
+- (void)reveal:(id)sender {
+    if ([self.file checkResourceIsReachableAndReturnError:nil]) {
+        [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[self.file]];
+        [self dismiss];
+    } else {
+        [sender setTitle:self.zh ? @"文件已移动或删除" : @"File no longer here"];
+        [sender setEnabled:NO];
+    }
 }
 - (void)mouseDown:(NSEvent *)event {
     [NSApp preventWindowOrdering];
@@ -107,9 +119,16 @@ bool pdf_show_export(const char *path, const unsigned char *pixels, size_t w, si
     PDFReceipt *previous = (PDFReceipt *)receipt.contentView;
     if (!owner || previous.dragging) return false;
     [previous dismiss];
-    PDFReceipt *view = [[PDFReceipt alloc] initWithFrame:NSMakeRect(0,0,200,264)];
+    PDFReceipt *view = [[PDFReceipt alloc] initWithFrame:NSMakeRect(0,0,200,298)];
     view.owner = owner;
     view.file = [NSURL fileURLWithFileSystemRepresentation:path isDirectory:NO relativeToURL:nil];
+    NSNumber *bytes = nil;
+    if ([view.file getResourceValue:&bytes forKey:NSURLFileSizeKey error:nil] && bytes)
+        view.sizeLabel = [NSByteCountFormatter stringFromByteCount:bytes.longLongValue countStyle:NSByteCountFormatterCountStyleFile];
+    NSButton *show = [NSButton buttonWithTitle:zh ? @"在访达中显示" : @"Show in Finder" target:view action:@selector(reveal:)];
+    show.frame = NSMakeRect(16,255,168,34);
+    show.appearance = [NSAppearance appearanceNamed:dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
+    [view addSubview:show];
     view.dark = dark;
     view.zh = zh;
     if (pixels) {

@@ -71,17 +71,49 @@ pub(crate) fn editor_fill(text: Color32) -> Color32 {
     if contrast(text, Color32::WHITE) >= contrast(text, DARK_EDITOR_FILL) { Color32::WHITE } else { DARK_EDITOR_FILL }
 }
 
-/// The faces of `page`'s embedded font programs that are ready to draw, by the page's font resource.
-/// One editor lays out every source run, so each run takes the face of its own resource. A face still
-/// being added (or one that cannot load) is left out, and its runs use the interface family for that
-/// pass. Bundled replacement selectors are menu choices, never source resource names, so they are
-/// never asked for.
-///
-/// The key names the program by its content ([`source_face_keys`]).
-/// Word-created PDFs often split one face into several subsets: each face chains the page's other
-/// subsets of the same face, so a character one subset lacks takes a sibling's glyph before the
-/// interface family's.
-pub(crate) fn source_faces(cx: &impl FacesCx, doc: &pdfcraft_engine::Document, page: usize) -> BTreeMap<String, FontRef> {
+/// Resolve unembedded PDF fonts in the background. Local files are for display only.
+/// Never interpret a document-supplied font name as a file path.
+fn local_face(name: &str, bold: bool, italic: bool) -> Option<FaceBytes> {
+    let catalog = craft::font_catalog::Catalog::global();
+    let style = match (bold, italic) {
+        (true, true) => "Bold Italic",
+        (true, false) => "Bold",
+        (false, true) => "Italic",
+        _ => "Regular",
+    };
+    let exact = catalog.by_postscript_name(name).or_else(|| catalog.resolve(name, style).map(|v| v.0));
+    let load = |face: craft::font_catalog::FaceInfo| {
+        let data = catalog.load(&face).ok()?;
+        Some(FaceBytes::new(data.bytes, data.index).coords(face.variations))
+    };
+    if let Some(bytes) = exact.and_then(load) {
+        return Some(bytes);
+    }
+    standard_substitutes(name).iter().find_map(|family| load(catalog.resolve(family, style)?.0))
+}
+
+fn standard_substitutes(name: &str) -> &'static [&'static str] {
+    use pdfcraft_fonts::Std14::*;
+    match pdfcraft_fonts::Std14::from_base_font(name) {
+        Some(TimesRoman | TimesBold | TimesItalic | TimesBoldItalic) => &["Times New Roman", "Liberation Serif", "Times"],
+        Some(Helvetica | HelveticaBold | HelveticaOblique | HelveticaBoldOblique) => &["Arial", "Liberation Sans", "Helvetica"],
+        Some(Courier | CourierBold | CourierOblique | CourierBoldOblique) => &["Courier New", "Liberation Mono", "Courier"],
+        _ => &[],
+    }
+}
+
+#[test]
+fn standard_face_preview_follows_the_pdf_family() {
+    assert!(standard_substitutes("Times-Roman").contains(&"Times New Roman"));
+    assert!(standard_substitutes("ABCDEF+Helvetica-BoldOblique").contains(&"Arial"));
+    assert!(standard_substitutes("Courier-Oblique").contains(&"Courier New"));
+    assert!(standard_substitutes("ZapfDingbats").is_empty());
+}
+
+/// Embedded faces and their sibling subsets take priority. Only request local faces
+/// for the active paragraph, keyed by name and style rather than page-local /F1 etc.
+pub(super) fn source_faces(cx: &impl FacesCx, doc: &pdfcraft_engine::Document, ed: &LineEditor) -> BTreeMap<String, FontRef> {
+    let page = ed.page;
     let programs: Vec<_> = doc.text_editor_fonts(page).into_iter().filter(|font| !font.choice_only).collect();
     let keys = source_face_keys(programs.iter().map(|p| (p.face.as_str(), p.resource.as_str(), p.bytes.as_slice())));
     let mut faces = BTreeMap::new();
@@ -97,7 +129,7 @@ pub(crate) fn source_faces(cx: &impl FacesCx, doc: &pdfcraft_engine::Document, p
             _ => None,
         }
     } else { None };
-    for (program, SourceFaceKey { key, chain }) in programs.iter().zip(keys) {
+    for (program, SourceFaceKey { key, mut chain }) in programs.iter().zip(keys) {
         #[cfg(target_os = "macos")]
         if (program.face == "宋体" || program.face.eq_ignore_ascii_case("SimSun"))
             && let Some(full) = &song
@@ -105,6 +137,10 @@ pub(crate) fn source_faces(cx: &impl FacesCx, doc: &pdfcraft_engine::Document, p
             faces.insert(program.resource.clone(), full.clone());
             continue;
         }
+        // New glyphs missing from all embedded subsets can still use the full
+        // local face. The registry follows this link when the local job lands.
+        let look = source_look(&program.face, 1.0, [0.0; 3], false, false);
+        chain.push(format!("pdf-local-{}-{}-{}", look.bold, look.italic, program.face));
         // The load runs as a job: it takes the face already made, so the program's bytes are copied once, here.
         let state = cx.document_face(&key, || {
             let face = FaceBytes::new(Arc::from(program.bytes.as_slice()), 0).chain(chain);
@@ -112,6 +148,27 @@ pub(crate) fn source_faces(cx: &impl FacesCx, doc: &pdfcraft_engine::Document, p
         });
         if let FaceState::Ready(face) = state {
             faces.insert(program.resource.clone(), face);
+        }
+    }
+    if let Some((block, lines)) = &ed.source {
+        let mut requested = std::collections::BTreeSet::new();
+        for line in block.lines.iter().filter_map(|i| lines.get(*i)) {
+            if !requested.insert(&line.font) {
+                continue;
+            }
+            let name = line.base_font.rsplit('+').next().unwrap_or_default();
+            if name.is_empty() {
+                continue;
+            }
+            let look = source_look(name, line.size, line.color, line.bold, line.italic);
+            let (bold, italic) = (look.bold, look.italic);
+            let key = format!("pdf-local-{bold}-{italic}-{name}");
+            if let FaceState::Ready(face) = cx.document_face(&key, || {
+                let name = name.to_owned();
+                move || local_face(&name, bold, italic)
+            }) {
+                faces.entry(line.font.clone()).or_insert(face);
+            }
         }
     }
     faces
@@ -230,23 +287,33 @@ pub(super) fn editor_job(
             let mut font = editor_font(&look, (look.size as f32 * scale).clamp(1.0, 300.0));
             let original_face =
                 ed.look.family == ed.look0.family && !ed.family_chosen && ed.look.bold == ed.look0.bold && ed.look.italic == ed.look0.italic;
-            let source_face = faces.get(&line.font).filter(|_| original_face);
-            let embedded = source_face.is_some();
+            let source_face = match &ed.font_resource {
+                Some(resource) => faces.get(resource),
+                None => faces.get(&line.font).filter(|_| original_face),
+            };
             if let Some(face) = source_face {
                 font.family = face.family();
             }
-            let native_width = ctx.fonts_mut(|f| f.layout_no_wrap(line.text.clone(), font.clone(), Color32::BLACK).size().x);
-            let run = upright(line.rect,block.rotation);
-            let target_width = ((run[2] - run[0]) * look.size / base.max(0.01)) as f32 * scale;
-            let spacing = if original_face { (target_width - native_width) / line.text.chars().count().saturating_sub(1).max(1) as f32 } else { 0.0 };
+            // Fitting an unrelated fallback font to the old string can produce large
+            // negative tracking. A replacement inherits the PDF's actual Tc instead.
+            let spacing = if ed.extras.char_spacing != ed.extras0.char_spacing {
+                ed.extras.char_spacing as f32 * scale
+            } else if original_face && ed.font_resource.is_none() && (text == ed.original || phrase.is_some()) {
+                let native = ctx.fonts_mut(|f| f.layout_no_wrap(line.text.clone(), font.clone(), Color32::BLACK).size().x);
+                let run = upright(line.rect, block.rotation);
+                let target = ((run[2] - run[0]) * look.size / base.max(0.01)) as f32 * scale;
+                (target - native) / line.text.chars().count().saturating_sub(1).max(1) as f32
+            } else {
+                line.character_spacing() as f32 * scale
+            };
             job.append(
                 text.get(range).unwrap_or_default(),
                 0.0,
                 egui::TextFormat {
                     font_id: font,
-                    extra_letter_spacing: spacing + ed.extras.char_spacing as f32 * scale,
+                    extra_letter_spacing: spacing,
                     color: color32(look.color),
-                    italics: look.italic && !embedded,
+                    italics: look.italic && source_face.is_none(),
                     ..Default::default()
                 },
             );

@@ -1,5 +1,23 @@
 # PDF不求人 · PDFNoHelp 更新日志
 
+## 0.23.14 · 粘贴保留格式、印章双向拖动与快速导出改进
+
+- **粘贴保留格式**　粘贴纯文本时沿用原位置的字体、字号、颜色等属性，减少替换表格内容时相邻列跟着移动的情况。
+- **双向移动印章**　在主画布或左侧预览里拖动印章，另一处同步更新，拖动时保留鼠标按下的位置。
+- **图片和印章锐化**　用锐化滑块微调边缘清晰度，保留透明背景。
+- **快速导出**　浮窗显示导出文件的大小，点击按钮即可在访达或文件资源管理器中定位文件。
+- **打印兼容性**　修正部分 PDF 导出后因裁剪范围异常而触发的 Acrobat 打印尺寸警告。
+- **精简安装包**　打包时清理多余的符号信息，减少磁盘占用。
+
+### English
+
+- **Paste with matching formatting**　Plain text inherits the font, size, color and other attributes at the insertion point. Editing a table cell is less likely to shift the next column.
+- **Move stamps in either view**　Drag a stamp on the page or in the sidebar preview. Both views stay in sync and the grab point stays under the pointer.
+- **Sharpen images and stamps**　Adjust edge sharpness with a slider while preserving transparency.
+- **Quick export**　Check the exported file size and reveal the PDF in Finder or File Explorer directly from the preview.
+- **Printing compatibility**　Correct invalid crop bounds on export to prevent page size warnings in Acrobat.
+- **Smaller packages**　Remove unnecessary symbols during packaging to reduce disk usage.
+
 ## 0.23.13 · 印章二次编辑与图片混合模式
 
 - **继续编辑印章**　选中新盖的印章就能调整大小、角度、颜色和不透明度，保存后重新打开也能接着改。

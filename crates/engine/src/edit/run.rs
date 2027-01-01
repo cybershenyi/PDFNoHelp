@@ -1204,6 +1204,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
                 if !*fixed {
                     let mut meta = Dict::new();
                     meta.set(b"NameStamp".to_vec(), Object::Bool(settings.name_stamp));
+                    meta.set(b"Sharpen".to_vec(), Object::Real(settings.sharpen as f64));
                     meta.set(b"Tone".to_vec(), Object::Array(settings.tone.iter().map(|&v| Object::Real(v as f64)).collect()));
                     let source = doc.add(Object::Stream(Stream::flate(meta, &settings.source)));
                     data.dict.set(b"PDFSoloSource".to_vec(), Object::Ref(source));

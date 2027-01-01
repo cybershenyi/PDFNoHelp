@@ -14,6 +14,7 @@ struct Draft {
     pan: Vec2,
     name_stamp: bool,
     angle: f64,
+    // Pointer minus stamp centre, in unrotated page points for both drag surfaces.
     offset: egui::Vec2,
     live: bool,
     preview_page: Option<usize>,
@@ -139,7 +140,10 @@ fn load(app: &mut PdfCraftApp, ctx: &egui::Context, key: Id, mut d: Draft, bytes
             }
             d.refresh(ctx);
             d.live = true;
-            ctx.data_mut(|m| m.insert_temp(key, d));
+            ctx.data_mut(|m| {
+                m.insert_temp(key, d);
+                m.remove::<bool>(key.with("live"));
+            });
             ctx.request_repaint();
         }
         Err(e) => app.notify_error(format!("导入印章失败：{e}")),
@@ -148,6 +152,7 @@ fn load(app: &mut PdfCraftApp, ctx: &egui::Context, key: Id, mut d: Draft, bytes
 const UV: Rect = Rect::from_min_max(Pos2::ZERO, pos2(1., 1.));
 #[derive(Clone, Copy, PartialEq)]
 struct Tone {
+    sharpen: f32,
     exposure: f32,
     saturation: f32,
     hue: f32,
@@ -156,14 +161,68 @@ struct Tone {
 
 impl Default for Tone {
     fn default() -> Self {
-        Self { exposure: 0., saturation: 0., hue: 0., opacity: 100. }
+        Self { sharpen: 0., exposure: 0., saturation: 0., hue: 0., opacity: 100. }
     }
+}
+
+// A small unsharp mask. Weight colour by coverage so hidden RGB in transparent
+// pixels cannot create fringes. Only adjust coverage on already translucent edges.
+pub(super) fn sharpen(rgba: &mut [u8], width: usize, amount: f32) {
+    if amount <= 0. || width == 0 || width > rgba.len() / 4 { return }
+    let stride = 4 * width;
+    let height = rgba.len() / stride;
+    let src = rgba.to_vec();
+    let gain = amount.clamp(0., 100.) * 0.015;
+    for (i, pixel) in rgba.chunks_exact_mut(4).take(width * height).enumerate() {
+        let alpha = pixel[3];
+        if alpha == 0 { continue }
+        let (x, y) = (i % width, i / width);
+        let at = i * 4;
+        let mut sums = [0u32; 3];
+        let mut weight = 0;
+        for j in [
+            if x > 0 { at - 4 } else { at },
+            if x + 1 < width { at + 4 } else { at },
+            if y > 0 { at - stride } else { at },
+            if y + 1 < height { at + stride } else { at },
+        ] {
+            let a = u32::from(src[j + 3]);
+            weight += a;
+            for (sum, channel) in sums.iter_mut().zip(&src[j..j + 3]) {
+                *sum += a * u32::from(*channel);
+            }
+        }
+        let boost = |v: u8, mean: f32| (v as f32 + gain * (v as f32 - mean)).round() as u8;
+        if weight > 0 {
+            for (channel, sum) in pixel.iter_mut().zip(sums) {
+                *channel = boost(*channel, sum as f32 / weight as f32);
+            }
+        }
+        if alpha < 255 {
+            pixel[3] = boost(alpha, weight as f32 * 0.25);
+        }
+    }
+}
+
+#[test]
+fn sharpening_preserves_flat_ink_and_transparent_background() {
+    let mut edge = [0, 0, 0, 0, 180, 30, 30, 160, 180, 30, 30, 255];
+    let before = edge;
+    sharpen(&mut edge, 3, 0.);
+    assert_eq!(edge, before);
+    sharpen(&mut edge, 3, 50.);
+    assert_eq!(edge[..7], before[..7]);
+    assert!(edge[7] > before[7]);
+    assert_eq!(edge[8..], before[8..]);
+    let mut photo = [80, 80, 80, 255, 160, 160, 160, 255];
+    sharpen(&mut photo, 2, 40.);
+    assert!(photo[0] < 80 && photo[4] > 160);
 }
 
 impl Tone {
     // Work from unpremultiplied source pixels every time. Scale the original alpha, preserving transparent edges.
     fn adjust(self, rgba: &mut [u8]) {
-        if self == Self::default() {
+        if (Self { sharpen: 0., ..self }) == Self::default() {
             return;
         }
         let gain = (self.exposure / 2.2).exp2();
@@ -236,6 +295,7 @@ impl Draft {
         } else {
             img.rgba().chunks_exact(w * 4).step_by(stride).flat_map(|row| row.chunks_exact(4).step_by(stride).flatten().copied()).collect()
         };
+        sharpen(&mut rgba, w.div_ceil(stride), self.tone.sharpen);
         self.tone.adjust(&mut rgba);
         let pixels = egui::ColorImage::from_rgba_unmultiplied([w.div_ceil(stride), h.div_ceil(stride)], &rgba);
         let mut cutout = pixels.clone();
@@ -270,6 +330,9 @@ impl Draft {
         self.anchor = ((center - span * 0.5) / (wh - span).max(Vec2::splat(0.001))).clamp(Vec2::ZERO, Vec2::splat(1.));
         self.live = true;
     }
+    fn drag_to(&mut self, wh: Vec2, pointer: Vec2) {
+        self.place(wh, pointer - self.offset);
+    }
     fn paint(&self, painter: &egui::Painter, center: Pos2, scale: f32, turn: u16, blend: Option<egui::TextureHandle>) {
         if let Some((_, plain, _)) = &self.image {
             let tex = blend.as_ref().unwrap_or(plain);
@@ -280,27 +343,94 @@ impl Draft {
         }
     }
 }
+#[test]
+fn stamp_drag_preserves_grab_point_across_views_and_clamps_to_page() {
+    let wh = vec2(600., 800.);
+    let mut stamp = Draft { angle: 25., offset: vec2(9., -12.), ..Default::default() };
+    for rot in [0, 90, 180, 270] {
+        let size = if rot % 180 == 0 { wh } else { vec2(wh.y, wh.x) };
+        let rect = Rect::from_min_size(pos2(17., 39.), size * 1.75);
+        let xf = crate::canvas::PageXform { rect, rot, pw: wh.x, ph: wh.y };
+        let pointer = xf.norm_to_screen(0.4, 0.6);
+        let (u, v) = xf.screen_to_norm(pointer);
+        stamp.drag_to(wh, vec2(u, v) * wh);
+        let preview_scale = 0.25;
+        let preview = stamp.center(wh) * preview_scale;
+        assert!((preview - vec2(231., 492.) * preview_scale).length() < 0.001);
+        stamp.drag_to(wh, vec2(95., 75.) / preview_scale);
+        let pos = stamp.center(wh) / wh;
+        assert!(xf.norm_to_screen(pos.x, pos.y).distance(xf.norm_to_screen(371. / 600., 312. / 800.)) < 0.001);
+    }
+    stamp.drag_to(wh, vec2(-100., 900.));
+    assert_eq!(stamp.anchor, vec2(0., 1.));
+}
+
 pub(crate) fn drop_id() -> Id {
     Id::unique("solo-window-drop")
 }
-fn live_id() -> Id {
-    Id::unique("solo-live-seal")
+fn stamp_key(id: pdfcraft_engine::DocId) -> Id {
+    Id::unique(("solo-stamp", format!("{id:?}")))
 }
+
 pub(crate) fn overlay(app: &PdfCraftApp, ui: &egui::Ui) {
-    let Some(d) = ui.ctx().data_mut(|m| m.remove_temp::<Draft>(live_id())) else { return };
     let Some((i, id)) = app.active_ids() else { return };
+    let key = stamp_key(id);
+    // Only the visible stamp panel enables the overlay. Read the same draft
+    // the panel writes, including an image dropped during this pass.
+    let Some(mut d) = ui.ctx().data_mut(|m| {
+        m.remove_temp::<bool>(key.with("live"))?;
+        m.get_temp::<Draft>(key)
+    }).filter(|d| (d.live || d.target.is_some()) && d.image.is_some()) else { return };
     let Some(doc) = app.session.get(id) else { return };
     let view = &app.views[i];
     let clip = view.viewport_rect();
     for placed in &view.session.placed {
-        if !d.all && placed.page != view.current() {
+        if !d.all && placed.page != d.preview_page.unwrap_or_else(|| view.current()) {
             continue;
         }
         let Some(p) = doc.info.pages.get(placed.page) else { continue };
         let Some(xf) = view.page_xform(placed.page) else { continue };
         let wh = vec2(p.width, p.height);
-        let norm = d.center(wh) / wh;
-        let center = xf.norm_to_screen(norm.x, norm.y);
+        if wh.x <= 0. || wh.y <= 0. { continue }
+        let to_page = |pos| {
+            let (x, y) = xf.screen_to_norm(pos);
+            vec2(x, y) * wh
+        };
+        let pos = d.center(wh);
+        let corner = |v: Vec2| xf.norm_to_screen(v.x / wh.x, v.y / wh.y);
+        let half = d.span() * 0.5;
+        let bounds = Rect::from_two_pos(corner(pos - half), corner(pos + half)).intersect(clip).intersect(placed.rect);
+        if !bounds.is_positive() { continue }
+        let response = ui.interact(bounds, key.with(("canvas-move", placed.page)), Sense::click_and_drag());
+        if response.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+        }
+        if response.dragged_by(egui::PointerButton::Primary)
+            && let Some(at) = response.interact_pointer_pos()
+        {
+            if response.drag_started() {
+                let start = ui.input(|input| input.pointer.press_origin()).unwrap_or(at);
+                d.offset = to_page(start) - pos;
+            }
+            d.drag_to(wh, to_page(at));
+            ui.ctx().data_mut(|m| m.insert_temp(key, d.clone()));
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+            ui.ctx().request_repaint();
+        }
+        if !d.live { continue }
+        if let Some((index, _)) = d.target {
+            // Hide only the old placement, using a page rendered without that item.
+            let Some(background) = d.background(app, ui.ctx(), placed.page) else { continue };
+            let Some(item) = doc.added().iter().filter(|a| a.page == placed.page).nth(index) else { continue };
+            let [x, y, r, t] = item.content.rect().map(|v| v as f32);
+            let old = Rect::from_two_pos(corner(vec2(x, wh.y - t)), corner(vec2(r, wh.y - y))).expand(1.);
+            let painter = ui.painter().with_clip_rect(old.intersect(clip).intersect(placed.rect));
+            let mut mesh = egui::Mesh::with_texture(background.id());
+            mesh.add_rect_with_uv(Rect::from_center_size(placed.rect.center(), wh * xf.zoom()), UV, Color32::WHITE);
+            mesh.rotate(egui::emath::Rot2::from_angle((view.view.rotation as f32).to_radians()), placed.rect.center());
+            painter.add(egui::Shape::mesh(mesh));
+        }
+        let center = corner(d.center(wh));
         let scale = if view.view.rotation % 180 == 0 { placed.rect.width() } else { placed.rect.height() } / p.width;
         d.paint(
             &ui.painter().with_clip_rect(clip.intersect(placed.rect)),
@@ -334,7 +464,7 @@ pub(crate) fn follow_selection(app: &mut PdfCraftApp, ctx: &egui::Context) {
     let Some((i, id)) = app.active_ids() else { return };
     let view = &app.views[i];
     let Some(doc) = app.session.get(id) else { return };
-    let key = Id::unique(("solo-stamp", format!("{id:?}")));
+    let key = stamp_key(id);
     let selection_key = key.with("selected-seal");
     let session = &view.session;
     let selected = if let Some((page, targets)) = session.objects.selection() {
@@ -392,7 +522,7 @@ pub(crate) fn follow_selection(app: &mut PdfCraftApp, ctx: &egui::Context) {
         let bounds = pdfcraft_engine::SealGeometry::new(source.size(), 1., settings.angle).bounds;
         let mut d = Draft {
             original: Some(source), target: Some((index, item.obj.num)), preview_page: Some(page),
-            angle: settings.angle, tone: Tone { exposure, saturation, hue, opacity },
+            angle: settings.angle, tone: Tone { sharpen: settings.sharpen, exposure, saturation, hue, opacity },
             size: (right - x) / bounds[0] * 2.54 / 72., name_stamp: settings.name_stamp,
             blend: settings.blend, multiply: settings.blend == pdfcraft_engine::ImageBlend::Multiply,
             ..Draft::default()
@@ -419,7 +549,7 @@ pub(crate) fn follow_selection(app: &mut PdfCraftApp, ctx: &egui::Context) {
 
 pub(super) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> bool {
     let Some((i, id)) = app.active_ids() else { return false };
-    let key = Id::unique(("solo-stamp", format!("{id:?}")));
+    let key = stamp_key(id);
     let mut d = ui.ctx().data_mut(|m| m.get_temp::<Draft>(key)).unwrap_or_default();
     let dark = match app.theme_preference {
         craft::theme::ModeChoice::Dark => true,
@@ -578,6 +708,7 @@ pub(super) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> bool {
                 (tr("曝光", "Exposure"), &mut d.tone.exposure, -2., 2., 0.05, " EV"),
                 (tr("饱和度", "Saturation"), &mut d.tone.saturation, -100., 100., 1., "%"),
                 (tr("色相", "Hue"), &mut d.tone.hue, -180., 180., 1., "°"),
+                (tr("锐化", "Sharpen"), &mut d.tone.sharpen, 0., 100., 1., "%"),
                 (tr("不透明度", "Opacity"), &mut d.tone.opacity, 0., 100., 1., "%"),
             ] {
                 ui.horizontal(|ui| {
@@ -597,38 +728,28 @@ pub(super) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> bool {
                 d.multiply = mode == pdfcraft_engine::ImageBlend::Multiply;
                 d.live = true;
             }
-            if let Some(current) = d.preview_page
-                && let Some(page) = app.session.get(id).and_then(|doc| doc.info.pages.get(current))
-                && (d.angle, d.size) != (prev.angle, prev.size)
-            {
-                let wh = vec2(page.width, page.height);
-                d.place(wh, prev.center(wh));
-            }
-            d.live |= d.blend != prev.blend;
-            ui.small(tr("松开即应用，可在页面上直接拖动印章。", "Release to apply. Drag the stamp on the page to move it."));
-            apply = d.live && !ui.input(|i| i.pointer.primary_down());
-            return;
-        }
-        ui.label(egui::RichText::new(tr("叠放方式", "Layering")).strong());
-        let w = (ui.available_width() - 6.) / 2.;
-        ui.horizontal(|ui| {
-            for (value, label) in [(false, tr("置于顶层", "On top")), (true, tr("正片叠底", "Multiply"))] {
-                if ui.add_sized([w, 28.], egui::Button::new(label).selected(d.multiply == value).corner_radius(7)).clicked() {
-                    d.multiply = value;
-                    d.blend = if value { pdfcraft_engine::ImageBlend::Multiply } else { pdfcraft_engine::ImageBlend::Normal };
+        } else {
+            ui.label(egui::RichText::new(tr("叠放方式", "Layering")).strong());
+            let w = (ui.available_width() - 6.) / 2.;
+            ui.horizontal(|ui| {
+                for (value, label) in [(false, tr("置于顶层", "On top")), (true, tr("正片叠底", "Multiply"))] {
+                    if ui.add_sized([w, 28.], egui::Button::new(label).selected(d.multiply == value).corner_radius(7)).clicked() {
+                        d.multiply = value;
+                        d.blend = if value { pdfcraft_engine::ImageBlend::Multiply } else { pdfcraft_engine::ImageBlend::Normal };
+                    }
                 }
+            });
+            ui.checkbox(&mut d.all, tr("盖在每一页", "All pages"));
+            ui.checkbox(&mut d.fixed, tr("固定在页面内“焊死”", "Merge into page"));
+            if d.fixed {
+                ui.small(tr("合入页面，减少误移动。证书签名请使用“电子签名”。", "Merge as artwork. Use E-Sign for certificates."));
             }
-        });
-        ui.checkbox(&mut d.all, tr("盖在每一页", "All pages"));
-        ui.checkbox(&mut d.fixed, tr("固定在页面内“焊死”", "Merge into page"));
-        if d.fixed {
-            ui.small(tr("合入页面，减少误移动。证书签名请使用“电子签名”。", "Merge as artwork. Use E-Sign for certificates."));
         }
         if d.image.is_none() {
             return;
         }
         let view = &app.views[i];
-        let current = view.current();
+        let current = d.target.and(d.preview_page).unwrap_or_else(|| view.current());
         let Some(p) = app.session.get(id).and_then(|doc| doc.info.pages.get(current)) else { return };
         let wh = vec2(p.width, p.height);
         if (d.angle, d.size, d.all, d.multiply) != (prev.angle, prev.size, prev.all, prev.multiply) {
@@ -645,6 +766,7 @@ pub(super) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> bool {
             }
         });
         let scale = ((ui.available_width() - 16.).max(1.) / wh.x).min(300. / wh.y);
+        ui.small(tr("可在主画布或下方预览中拖动印章，位置同步。", "Drag the stamp on the page or in the preview. Both stay in sync."));
         ui.small(tr("滚轮缩放 · 中键平移 · 左键定位 · 蓝点旋转", "Scroll to zoom · Middle drag to pan · Drag to move · Blue handle to rotate"));
         let (preview, resp) = ui.allocate_exact_size(vec2(ui.available_width(), wh.y * scale + 16.), Sense::click_and_drag());
         ui.painter().rect_filled(preview, 7., theme.soft);
@@ -680,7 +802,11 @@ pub(super) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> bool {
         let page = Rect::from_center_size(preview.center() + d.pan, wh * scale);
         let painter = ui.painter().with_clip_rect(ui.clip_rect().intersect(preview).intersect(page));
         painter.rect_filled(page, 1., Color32::WHITE);
-        if let Some(placed) = view.session.placed.iter().find(|v| v.page == current)
+        if d.target.is_some() {
+            if let Some(bg) = d.background(app, ui.ctx(), current) {
+                painter.image(bg.id(), page, UV, Color32::from_white_alpha(136));
+            }
+        } else if let Some(placed) = view.session.placed.iter().find(|v| v.page == current)
             && let TextureState::Ready(t) = &placed.picture
         {
             let mut mesh = egui::Mesh::with_texture(t.id);
@@ -708,9 +834,9 @@ pub(super) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> bool {
             if resp.drag_started() || resp.clicked() {
                 let start = ui.input(|v| v.pointer.press_origin()).unwrap_or(at);
                 let local = egui::emath::Rot2::from_angle(-d.angle.to_radians() as f32) * (start - center);
-                d.offset = if !resp.clicked() && local.x.abs() <= half.x && local.y.abs() <= half.y { start - center } else { Vec2::ZERO };
+                d.offset = if !resp.clicked() && local.x.abs() <= half.x && local.y.abs() <= half.y { (start - center) / scale } else { Vec2::ZERO };
             }
-            d.place(wh, (at - page.min - d.offset) / scale);
+            d.drag_to(wh, (at - page.min) / scale);
         }
         let center = page.min + d.center(wh) * scale;
         d.paint(&painter, center, scale, 0, d.preview(app, ui.ctx(), current, true));
@@ -719,6 +845,12 @@ pub(super) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> bool {
         if resp.clicked() || resp.dragged_by(egui::PointerButton::Primary) || knob.dragged_by(egui::PointerButton::Primary) {
             d.live = true;
             ui.ctx().request_repaint();
+        }
+        if d.target.is_some() {
+            ui.small(tr("松开即应用，原位更新已盖印章。", "Release to update the existing stamp."));
+            apply = d.live && !ui.input(|i| i.pointer.primary_down());
+            ui.ctx().data_mut(|m| m.insert_temp(key.with("live"), true));
+            return;
         }
         let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.), Sense::hover());
         if crate::home::desk::button(ui, Rect::from_min_size(row.min, vec2(36., 36.)), 26, tr("清除印章图片", "Clear image"), theme, 3) {
@@ -740,7 +872,7 @@ pub(super) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> bool {
         }
         if d.live && !apply {
             ui.small(tr("保存或导出时自动盖章，点垃圾桶取消", "Auto-apply on save or export. Clear to cancel."));
-            ui.ctx().data_mut(|m| m.insert_temp(live_id(), d.clone()));
+            ui.ctx().data_mut(|m| m.insert_temp(key.with("live"), true));
         }
     });
     if let Some(files) = drop {
@@ -774,14 +906,14 @@ pub(super) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> bool {
 }
 // A preview belongs to its document. Never send an inactive tab's stamp to the active editor.
 pub(crate) fn commit_pending(app: &mut PdfCraftApp, ctx: &egui::Context, id: pdfcraft_engine::DocId) -> bool {
-    let key = Id::unique(("solo-stamp", format!("{id:?}")));
+    let key = stamp_key(id);
     let Some(mut draft) = ctx.data(|m| m.get_temp::<Draft>(key)).filter(|d| d.live) else { return true };
     if !apply_stamp(app, ctx, id, &mut draft) {
         return false;
     }
     ctx.data_mut(|m| {
         m.insert_temp(key, draft);
-        m.remove::<Draft>(live_id());
+        m.remove::<bool>(key.with("live"));
     });
     ctx.request_repaint();
     true
@@ -822,6 +954,7 @@ fn apply_stamp(app: &mut PdfCraftApp, ctx: &egui::Context, id: pdfcraft_engine::
     let before = doc.added().iter().filter(|a| a.page == page).count();
     let settings = pdfcraft_engine::SealSettings {
         source: bytes.bytes().clone(),
+        sharpen: d.tone.sharpen,
         tone: [d.tone.exposure, d.tone.saturation, d.tone.hue, d.tone.opacity],
         name_stamp: d.name_stamp,
         angle: d.angle,
@@ -832,6 +965,7 @@ fn apply_stamp(app: &mut PdfCraftApp, ctx: &egui::Context, id: pdfcraft_engine::
     } else {
         let [w, h] = bytes.size();
         let mut rgba = bytes.rgba().to_vec();
+        sharpen(&mut rgba, w, d.tone.sharpen);
         d.tone.adjust(&mut rgba);
         match SignatureImage::from_rgba(w as u32, h as u32, rgba) {
             Ok(image) => image.bytes().clone(),
@@ -873,48 +1007,76 @@ struct Blend {
     tex: egui::TextureHandle,
 }
 impl Draft {
-    fn preview(&self, app: &PdfCraftApp, ctx: &egui::Context, page: usize, faded: bool) -> Option<egui::TextureHandle> {
-        if !self.multiply {
-            return None;
-        }
-        let (source, plain, cutout) = self.image.as_ref()?;
+    fn sheet(&self, app: &PdfCraftApp, ctx: &egui::Context, page: usize, faded: bool) -> Option<(Id, Sheet, Vec2)> {
         let (_, id) = app.active_ids()?;
         let doc = app.session.get(id)?;
         let p = doc.info.pages.get(page)?;
         let wh = vec2(p.width, p.height);
-        let center = self.center(wh);
+
         let slot = Id::unique(("stamp-sheet", page % 6));
-        let token = Id::unique((format!("{id:?}"), doc.edit_generation(), page, Arc::as_ptr(&doc.display) as usize));
+        let token = Id::unique((format!("{id:?}"), doc.edit_generation(), page, self.target, Arc::as_ptr(&doc.display) as usize));
         let sheet = ctx.data_mut(|m| m.get_temp::<Sheet>(slot));
         let Some(sheet) = sheet.filter(|s| s.key == token) else {
             // Keep a bounded number of rasters. Additional tiny visible pages use the cutout.
             if !faded && app.views[app.active_ids()?.0].current().abs_diff(page) > 2 {
-                return Some(cutout.clone());
+                return None;
             }
             let raster = Arc::new(std::sync::OnceLock::new());
             ctx.data_mut(|m| m.insert_temp(slot, Sheet { key: token, raster: raster.clone() }));
+            let without = match self.target {
+                Some((index, _)) => Some(doc.added_content_preview(page, index).ok()?),
+                None => None,
+            };
             let bytes = doc.display.clone();
             let config = app.session.render_config(id).unwrap_or_default().on_screen();
             let scale = (2048. / wh.max_elem().max(1.)).min(3.);
             let wake = ctx.clone();
             let _ = std::thread::Builder::new().name("stamp-preview".into()).spawn(move || {
                 use pdfcraft_render::{PageRenderer, RenderRequest, RequestKind};
-                let out = PageRenderer::new(bytes, config).render(RenderRequest {
-                    page,
-                    scale,
-                    kind: RequestKind::Pixels,
-                    tile: None,
-                    tag: 0,
-                    preview: false,
-                });
+                let out = if let Some(preview) = without {
+                    let Ok(out) = preview.render_background(scale) else { return };
+                    out
+                } else {
+                    PageRenderer::new(bytes, config).render(RenderRequest {
+                        page,
+                        scale,
+                        kind: RequestKind::Pixels,
+                        tile: None,
+                        tag: 0,
+                        preview: false,
+                    })
+                };
                 let _ = raster.set(
                     (out.error.is_none() && out.width > 0 && out.height > 0)
                         .then(|| crate::canvas::texture_image([out.width as usize, out.height as usize], out.rgba)),
                 );
                 wake.request_repaint();
             });
-            return Some(cutout.clone());
+            return None;
         };
+        Some((slot, sheet, wh))
+    }
+
+    fn background(&self, app: &PdfCraftApp, ctx: &egui::Context, page: usize) -> Option<egui::TextureHandle> {
+        let (slot, sheet, _) = self.sheet(app, ctx, page, true)?;
+        let cache = slot.with("background");
+        if let Some(old) = ctx.data(|m| m.get_temp::<Blend>(cache)).filter(|v| v.key == sheet.key) {
+            return Some(old.tex);
+        }
+        let bg = sheet.raster.get()?.as_ref()?;
+        let tex = ctx.load_texture("stamp-background", bg.clone(), egui::TextureOptions::LINEAR);
+        ctx.data_mut(|m| m.insert_temp(cache, Blend { key: sheet.key, tex: tex.clone() }));
+        Some(tex)
+    }
+
+    fn preview(&self, app: &PdfCraftApp, ctx: &egui::Context, page: usize, faded: bool) -> Option<egui::TextureHandle> {
+        if !self.multiply {
+            return None;
+        }
+        let (source, plain, cutout) = self.image.as_ref()?;
+        let Some((slot, sheet, wh)) = self.sheet(app, ctx, page, faded) else { return Some(cutout.clone()) };
+        let token = sheet.key;
+        let center = self.center(wh);
         let Some(Some(bg)) = sheet.raster.get() else { return Some(cutout.clone()) };
         let key = token.with((plain.id(), center.x.to_bits(), center.y.to_bits(), self.angle.to_bits(), self.size.to_bits(), faded));
         let cache = slot.with(faded);

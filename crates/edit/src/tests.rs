@@ -11080,6 +11080,38 @@ fn mixed_region_page() -> Document {
 }
 
 #[test]
+fn editing_a_positioned_cell_keeps_its_neighbour_and_glyph_widths() {
+    // A short code and two description rows share a single text object.
+    let mut doc = text_page(
+        "BT /F1 8 Tf 1 0 0 1 129 355.6 Tm (ID) Tj
+         1 0 0 1 156.3 355.6 Tm (Blue Sky) Tj
+         1 0 0 1 156.3 344.2 Tm (BLUE SKY) Tj ET",
+    );
+    doc.update_dict(pdfcraft_cos::ObjRef::new(5, 0), |font| {
+        font.set(b"BaseFont".to_vec(), Object::name("Times-Roman"));
+    }).unwrap();
+    let blocks = text::text_blocks(&doc, 0).unwrap();
+    assert_eq!(blocks[0].editor_text, "ID");
+    let index = blocks.iter().position(|b| b.editor_text.starts_with("Blue Sky")).unwrap();
+    let draft = blocks[index].editor_text.replacen("Blue Sky", "New Day", 1);
+    text::replace_block(&mut doc, 0, index, &draft).unwrap();
+    let lines = text::text_lines(&reopen(&doc), 0).unwrap();
+    for (value, x) in [("ID", 129.0), ("New Day", 156.3), ("BLUE SKY", 156.3)] {
+        let line = lines.iter().find(|l| l.text.trim() == value).unwrap();
+        assert!((line.rect[0] - x).abs() < 0.1);
+        let width = pdfcraft_fonts::Std14::TimesRoman.text_width(value, 8.0);
+        assert!((line.rect[2] - line.rect[0] - width).abs() < 0.1);
+    }
+}
+
+#[test]
+fn a_normal_word_gap_inside_a_text_object_still_joins() {
+    let doc = text_page("BT /F1 10 Tf 1 0 0 1 100 700 Tm (One) Tj 1 0 0 1 122 700 Tm (two) Tj ET");
+    let lines = text::text_lines(&doc, 0).unwrap();
+    assert_eq!(lines[0].text, "One two");
+}
+
+#[test]
 fn mixed_styles_and_matrix_sizes_form_visual_regions_without_merging_columns() {
     let doc = mixed_region_page();
     let blocks = text::text_blocks(&doc, 0).unwrap();
